@@ -135,3 +135,38 @@ Review scope: current 639-byte ServerMove-v4 template, relocation builder, loade
 - Evidence: bounded Python checks passed for all six call targets and three scale reads at body VAs 0x025BE000, 0x02600000 and 0x027AB000; original-layout SHA256 remains da3cabb501ac8d4eb937aba3759864e029c63af97d2a5964b26e72685c9429c4. No new Windows gameplay run was performed.
 
 Next: verify a relocated local AFDEV image on Windows, recover original rotation/pitch behavior, and strengthen live validation without changing standalone loader packaging. Do not describe this audit as proof of complete stock equivalence.
+
+
+### Follow-up: reported launch/automatic-mech failures and reference comparison
+
+User reproduction: in a beach-like Bio/Mutation map, a pad sometimes boosts the player upward and then pulls them down. Separately, purchasing an automatically moving mech while facing backward leaves the player/mech with the wrong orientation and can lead to falling off the map; no W input is required. The precise map and whether body heading, camera heading or attachment is incorrect remain unverified. Do not treat this as reversed keyboard input.
+
+Static PH wrapper observation: client view is applied through SetRotation, then the pawn FaceRotation event is dispatched before MoveAutonomous. This is a candidate interaction with scripted vehicle heading, not a confirmed cause. The previously inspected CheckSpeedHack rejection branch can clear pawn velocity, and stock correction compares server/client position; neither branch has been observed during the failed jump.
+
+The existing PH dump contains script-bearing PVEGame.PVEMecha.AttachDriver (290 script bytes), DriverEnter (102), PossessedBy (118) and FaceRotation (229). Recover their class/state behavior before introducing a vehicle-specific bypass.
+
+Compared the supplied Reconstructed-TGames Version 2.0.6.3.3 reference offline: SHA256 8490575c286f023b701fb798b15e26dc2b047ef3b73843d7118293d1c57fec0b. The native registration table identifies execServerMove at 0x0096DEA0. Multiple virtual tables have the adjacent targets ServerMove=0x016B5D40, correction=0x00912620, MoveAutonomous=0x009124B0. The ServerMove target begins C2 44 00 (ret 0x44), so it too is stripped and has a different argument layout from PH ret 0x28. It cannot supply the missing original PH wrapper. No reference executable or driver was run or modified.
+
+Next: decode the relevant PH mech possession/rotation script and trace failed-pad velocity/correction ordering in the affected session. Neither reported gameplay defect is fixed by the relocation repair alone.
+
+
+### Additional reference: October 2026 v1.0.1.154 directory
+
+Offline-inspected the exact TGame.exe blob a75adb36c1f8b5da363438090d8ae2c113442985 from Reconstructed-TGames/Version 1.0.1.154 Latest Build October 2026. Size 80,498,688 bytes; SHA256 a586f6cf1b4ccc50abb773a258056daba75cae662eda81ef93b5c8b6ff80dff0. Machine AMD64, PE32+, image base 0x140000000. No game code or drivers were executed.
+
+Registration maps APlayerControllerexecServerMove to 0x14079A2A0. Disassembly proves its virtual dispatch uses slot +0x9A8. APlayerControllerexecMoveAutonomous at 0x14079A6D0 uses +0x9B8. Thirty read-only table references to the generic MoveAutonomous implementation 0x14073C5D0 have the ServerMove slot two pointers earlier pointing to 0x140112E90. That target begins C2 00 00 followed by CC padding: an immediate ret 0, not a full movement wrapper. Adjacent correction implementation is 0x14073C790 in the generic table family; some tables use other correction overrides.
+
+Conclusion scoped to the traced shared native path in this exact TGame.exe: still stripped, so it cannot supply the original PH ServerMove body. This does not inspect every possible alternate movement implementation, the separate TGame_NZQQ_SERVER.exe blob, or the protected executable in that directory. x64 calling conventions and layout differ from PH x86; do not transplant raw code or offsets.
+
+
+### PH gameplay diagnosis: movement capture helper
+
+Added tools/research/af_movement_probe.py to capture the reported faults without a full dump or process modification. On Windows it auto-selects a single TGame_AFDEV.exe (or accepts --pid), validates the known PH native anchors, samples supported PlayerControllers from the persistent-level actor list, and records pawn/acknowledged-pawn transitions, controller/pawn headings, position, velocity, physics and movement timestamps to JSONL. Process access is VM_READ and QUERY_LIMITED_INFORMATION only. Default duration is 90 seconds, interval 20 ms. Run during the affected room: py -3.12 tools/research/af_movement_probe.py --seconds 90. Multiple AFDEV processes require --pid. No supported controllers produces exit code 2. This is a sampler: brief transitions can be missed, and it cannot establish which native function/RPC caused a correction.
+
+Further static evidence from PH dump:
+- PVEPlayerController.PlayerWalking.PlayerMove references PVEMecha and aligns controller Rotation with Pawn.Rotation before movement processing. The observed bytecode has an earlier OldRotation snapshot before rotation update; this supports investigating the wrapper's rotation ordering, but does not by itself establish server-side stock semantics.
+- PVEMecha.FaceRotation contains the pawn rotation setter, and TGIFMechaFactory.Active.SpawnVehicle has an explicit SpawnRot argument. The exact automatic-mech purchase/possession transition needs runtime observation before selecting a heading guard.
+- Engine.SVehicleSimBase.bAutoDrive belongs to the simulation object, not a generic PVEMecha flag. Do not use a guessed pawn offset for it.
+- UDKBase.UDKJumpPad.Touch queues PendingTouch. PostTouch contains the JumpVelocity-to-pawn-Velocity write and associated physics, gravity and air-control handling. This shows a surviving scripted launch path, not proof that the affected Bio map uses that exact class or that the server executes it during a failed launch.
+
+Validation: helper Python syntax compiled on NiZhanTest; no Windows sampling run performed. Both reported gameplay failures remain unresolved. The current patch only fixes constant relocation; no speculative impulse boost, correction bypass, or vehicle yaw inversion has been installed. Next evidence required is one capture covering successful/failed pad use and purchasing while facing backward. It will distinguish persistent heading/possession disagreement from vertical-velocity divergence; event-level tracing may still be necessary.
