@@ -103,3 +103,9 @@ If you are researching an incomplete feature, opening an issue with logs, packet
 ## Solved PvE handoff and map selection
 
 The v143b server, lazy DS spawner, v48 AFDEV loader and v9 multi-peer latch bridge are integrated. A10A is reserve-only and seeds the selected room map/settings; A11E can replace them before start; A3A0/A113 arm the match path; AFDEV starts on the first valid DS UDP packet; SESSION_READY is gated by the verified runtime state. See [PVE_RUNTIME.md](PVE_RUNTIME.md).
+
+## Experimental direct startup (2026-10-20)
+
+The `afdev-direct-startup-v4` branch integrates the native DirectMap v3 server build with the v48 loader. It supplies the room URL through a private child environment, verifies the initial native URL/world/game class and skips the second `OPEN`. Older server builds retain the existing launch path. No game binaries or assets are included.
+
+Local syntax and focused capability, environment-isolation, direct/legacy branch and readiness-rejection checks passed. Windows gameplay validation is pending; this is not promoted to the stable v143b baseline. Next: launch a room using the locally installed v3 `TGame_AFDEV.exe`, confirm the `[AFDEV-DIRECT-v4] VERIFIED` marker and `initial_map_verified` readiness field, then validate gameplay and teardown.

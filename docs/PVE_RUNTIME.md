@@ -53,3 +53,15 @@ The separate **DS UDP bridge v9 remains required** for first-packet latching, pe
 - `tools/bridge/af_ds_udp_bridge_v9_multi_peer_latch.py`
 
 The repository does not redistribute `TGame_AFDEV.exe`, cooked maps, private keys, player state, or runtime DS state.
+
+## Experimental native DirectMap v3 integration
+
+The `afdev-direct-startup-v4` branch supports the locally installed DirectMap v3 `Binaries/Win32/TGame_AFDEV.exe`. Keep the normal client `TGame.exe` unchanged. The repository does not distribute this server executable.
+
+The loader recognizes the exact native startup hook and `.afurl` stub, then passes the room-selected map, game class and player limit as `AFDEV_STARTUP_URL` in that child process's Unicode environment. No global environment variable or standalone launcher is required. Stale inherited values are removed. Older executables without `.afurl` keep the existing delayed `OPEN` path; malformed direct-startup hooks fail closed.
+
+For a recognized v3 build, the loader waits for initial LoadMap stage 7, preserves its trace and skips the second `OPEN`. Before readiness it verifies the consumed native URL, world package and GameInfo class/package. Existing ServerMove, room settings and zero-DSKey readiness gates remain in place. The bridge continues withholding the client packet until readiness.
+
+A successful direct launch logs `[AFDEV-DIRECT-v4] VERIFIED` and adds `startup_path: "direct-v3"`, `initial_map_verified: true` and `startup_url` to `SESSION_READY.json`. A failed identity check must not produce readiness.
+
+Local helper and branch checks passed, including environment isolation and rejection of incorrect URL/map/game identity. A live Windows run of this integration is still required before stable promotion. Validate initial map selection, Survival and Steel movement, settings, client handoff and normal teardown. Loading gameplay map dependencies remains necessary; texture-group configuration lines alone do not establish that textures were rendered.
