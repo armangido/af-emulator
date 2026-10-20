@@ -189,3 +189,14 @@ py -3.12 tools/patches/tgame_servermove_v5.py "D:\\AssaultFirePH\\Binaries\\Win3
 Recreate the Bio room and test the trampoline. Restore by copying the exact .servermove-v5.bak over the patched executable while AFDEV is stopped. Existing normal TGame.exe is not changed.
 
 Remaining: Windows trampoline reproduction is pending. Automatic-mech purchase heading and old-rotation bookkeeping remain unverified and have not been altered by this candidate. Do not claim those bugs fixed.
+
+
+### Second Bio capture: patch identity unresolved (2026-10-21)
+
+The second capture contains 1,375 samples over 28.484 seconds with zero reported read failures. All samples use TGBioPlayerController vtable 0x01E42FE0 and pawn vtable 0x01E42080. There is no recorded pawn-type transition to diagnose transformation behavior directly. Server Vz again reaches 1400. A simple detector (falling before/after, Vz >500 before/after, Z drop >15 units) finds 76 position-drop samples during ascent; the earlier capture has 107 over its longer interval. These counts are not normalized measures of improvement.
+
+Both capture headers report shared entry bytes e92b572101 -> 0x025BE000. Upgrading the earlier supplied .afm4 image with v5 produces e92b672101 -> 0x025BF000, but a stock-derived layout could place v5 at the earlier address. Therefore the entry jump alone neither proves v5 is active nor proves it is absent. The existing sampler lacks live body/correction-branch identity, executable path, and section names. Do not describe this log as a verified v5 failure or change mutant handling on that assumption.
+
+Updated af_movement_probe.py: --inspect-only prints the actual live executable path, section names, shared target, correction branch and known v4/v5 signature classification, then exits without a gameplay capture. --require-v5 refuses a new capture unless live v5 candidate signatures match. Capture start records now include this identity. Signature classification is explicitly partial, not full executable validation.
+
+Bounded checks passed for syntax and v4/v5/incomplete-installation classification against the original supplied PH file and a temporary v5-patched copy. No new game execution. Next: inspect the running process once (no trampoline attempt needed); resolve active patch/path, then characterize the user's reported mutant behavior (e.g. position snapping, sliding, speed or jump anomaly) before further behavioral edits.

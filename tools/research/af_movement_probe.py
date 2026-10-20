@@ -28,9 +28,67 @@ ANCHORS = {
     0x00BE82E0: bytes.fromhex("83 EC 5C"),
 }
 
+
+def inspect_patch(read):
+    """Identify known live signatures; this is not full executable validation."""
+    stub = read(SERVERMOVE, 5)
+    guard_va = 0x008F27E3
+    guard = read(guard_va, 8)
+    pe_offset = struct.unpack_from("<I", read(IMAGE_BASE, 64), 60)[0]
+    if not 0 < pe_offset < 0x100000:
+        raise ValueError("unexpected PE header offset")
+    header = read(IMAGE_BASE + pe_offset, 24)
+    if header[:4] != b"PE\0\0":
+        raise ValueError("missing live PE signature")
+    section_count = struct.unpack_from("<H", header, 6)[0]
+    optional_size = struct.unpack_from("<H", header, 20)[0]
+    if not 1 <= section_count <= 64 or not 96 <= optional_size <= 1024:
+        raise ValueError("unexpected live section table")
+    table = read(IMAGE_BASE + pe_offset + 24 + optional_size, section_count * 40)
+    sections = []
+    for i in range(section_count):
+        name = table[i * 40:i * 40 + 8].rstrip(b"\0").decode("ascii", "replace")
+        size, rva = struct.unpack_from("<II", table, i * 40 + 8)
+        sections.append({"name": name, "va": IMAGE_BASE + rva, "size": size})
+    target = None
+    state = "unknown"
+    if stub == bytes.fromhex("C2 28 00 CC CC"):
+        state = "stock-stripped"
+    elif stub[0] == 0xE9:
+        target = (SERVERMOVE + 5 + struct.unpack_from("<i", stub, 1)[0]) & 0xFFFFFFFF
+        head = read(target, 32)
+        expected_head = bytes.fromhex(
+            "55 8B EC 53 56 57 83 EC 30 8B F1 8B 9E D8 01 00 "
+            "00 85 DB 0F 84 56 02 00 00 F3 0F 10 45 08 F3 0F"
+        )
+        if head == expected_head:
+            call_site = read(target + 0x245, 8)
+            if (call_site == bytes.fromhex("8B 3E 8B BF CC 04 00 00")
+                    and guard == bytes.fromhex("85 ED 0F 84 70 01 00 00")):
+                state = "v4-signatures"
+            expected_guard = bytes([0xE9]) + struct.pack(
+                "<i", target + 0x2D8 - (guard_va + 5)
+            ) + bytes.fromhex("90 90 90")
+            expected_call = bytes([0xE9]) + struct.pack(
+                "<i", 0x2AA - (0x245 + 5)
+            ) + bytes.fromhex("90 90 90")
+            if (call_site == expected_call and guard == expected_guard
+                    and any(x["name"] == ".afm5" and x["va"] == target for x in sections)):
+                state = "v5-candidate-signatures"
+    return {
+        "patch_state": state, "signatures_only": True,
+        "servermove_entry": stub.hex(),
+        "servermove_target": f"0x{target:08X}" if target is not None else None,
+        "correction_branch": guard.hex(),
+        "image_sections": [x["name"] for x in sections],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pid", type=int)
+    parser.add_argument("--inspect-only", action="store_true", help="print live path and patch signatures, then exit")
+    parser.add_argument("--require-v5", action="store_true", help="refuse capture unless live v5 signatures match")
     parser.add_argument("--seconds", type=float, default=90.0)
     parser.add_argument("--interval-ms", type=float, default=20.0)
     parser.add_argument("--output", type=Path)
@@ -64,7 +122,7 @@ def main() -> int:
     ]
     psapi.EnumProcesses.restype = wintypes.BOOL
 
-    def image_name(pid):
+    def image_path(pid):
         handle = kernel.OpenProcess(0x1000, False, pid)
         if not handle:
             return ""
@@ -72,7 +130,7 @@ def main() -> int:
             size = wintypes.DWORD(32768)
             buf = ctypes.create_unicode_buffer(size.value)
             if kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-                return Path(buf.value).name.lower()
+                return buf.value
             return ""
         finally:
             kernel.CloseHandle(handle)
@@ -85,13 +143,14 @@ def main() -> int:
             raise ctypes.WinError(ctypes.get_last_error())
         candidates = [
             int(p) for p in ids[:used.value // ctypes.sizeof(wintypes.DWORD)]
-            if image_name(p) == "tgame_afdev.exe"
+            if Path(image_path(p)).name.lower() == "tgame_afdev.exe"
         ]
         if len(candidates) != 1:
             parser.error("expected one TGame_AFDEV.exe; use --pid with a PID from "
                          f"Task Manager (found {candidates})")
         pid = candidates[0]
-    if image_name(pid) != "tgame_afdev.exe":
+    executable = image_path(pid)
+    if Path(executable).name.lower() != "tgame_afdev.exe":
         parser.error("--pid must identify TGame_AFDEV.exe")
 
     # VM_READ + QUERY_LIMITED_INFORMATION only; no write or thread access.
@@ -121,6 +180,14 @@ def main() -> int:
         stub = read(SERVERMOVE, 5)
         if stub != bytes.fromhex("C2 28 00 CC CC") and stub[0] != 0xE9:
             raise ValueError("unsupported ServerMove entry")
+
+        patch = inspect_patch(read)
+        print("Live executable:", executable)
+        print(json.dumps(patch, indent=2))
+        if args.require_v5 and patch["patch_state"] != "v5-candidate-signatures":
+            raise ValueError("live v5 signatures do not match; capture was not started")
+        if args.inspect_only:
+            return 0
 
         def actors():
             world = u32(GWORLD)
@@ -186,7 +253,7 @@ def main() -> int:
                 log.write(json.dumps(row, allow_nan=True) + "\n")
             emit({
                 "event": "start", "pid": pid, "build": "PH 1.0.0.24",
-                "interval_ms": args.interval_ms, "servermove_entry": stub.hex(),
+                "interval_ms": args.interval_ms, "executable": executable, **patch,
                 "limitations": "sampling only; no event-hook or causal attribution",
             })
             try:
