@@ -122,6 +122,9 @@ def main() -> int:
     parser.add_argument("--raw-pawn", action="store_true",
                         help="also log raw pawn bytes 0x000-0x600 (hex) whenever they change, "
                              "for offline diffing of frozen versus responsive air states")
+    parser.add_argument("--capture-movement-keys", action="store_true",
+                        help="opt in to logging only A/D/W/S/Space key-down states while a TGame.exe "
+                             "client is foreground (no text/other keys captured)")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if os.name != "nt":
@@ -133,6 +136,14 @@ def main() -> int:
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    if args.capture_movement_keys:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = ctypes.c_short
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -165,6 +176,32 @@ def main() -> int:
             return ""
         finally:
             kernel.CloseHandle(handle)
+
+    # Only poll movement controls with explicit opt-in and an actual game client
+    # in the foreground. AFDEV is the dedicated server, not keyboard evidence.
+    focused_client = {"pid": None, "game": False}
+
+    def capture_movement_keys():
+        window = user32.GetForegroundWindow()
+        owner = wintypes.DWORD()
+        if not window:
+            return {"foreground_client": False}
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        client_pid = owner.value
+        if client_pid != focused_client["pid"]:
+            focused_client["pid"] = client_pid
+            focused_client["game"] = Path(image_path(client_pid)).name.lower() == "tgame.exe"
+        if not focused_client["game"]:
+            return {"foreground_client": False}
+        return {
+            "foreground_client": True,
+            "client_pid": client_pid,
+            "movement_keys": {
+                key: bool(user32.GetAsyncKeyState(code) & 0x8000)
+                for key, code in (("A", 0x41), ("D", 0x44), ("W", 0x57),
+                                  ("S", 0x53), ("Space", 0x20))
+            },
+        }
 
     pid = args.pid
     if pid is None:
@@ -308,6 +345,8 @@ def main() -> int:
                         row["pawn_raw_read_error"] = str(exc)
                 heading = (row["controller_rotation"][1] - row["pawn_rotation"][1]) & 0xFFFF
                 row["heading_difference_degrees"] = min(heading, 65536 - heading) * 360 / 65536
+            if args.capture_movement_keys:
+                row.update(capture_movement_keys())
             return row
 
         output = args.output or Path(__file__).resolve().with_name(
@@ -328,6 +367,7 @@ def main() -> int:
             emit({
                 "event": "start", "pid": pid, "build": "PH 1.0.0.24",
                 "interval_ms": args.interval_ms, "executable": executable, **patch,
+                "movement_keys_opt_in": args.capture_movement_keys,
                 "limitations": "sampling only; queued adjustment is not proof of RPC transmission; no event-hook or causal attribution",
             })
             try:
