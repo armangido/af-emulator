@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Read-only PH 1.0.0.24 AFDEV movement observation; no injection or game patches.
+
+Run while the affected room is active. Output is JSONL beside this script by
+default. Positions/headings identify transitions; samples alone cannot prove
+which RPC, trigger, or native function caused a correction.
+"""
+from __future__ import annotations
+import argparse
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import struct
+import time
+
+IMAGE_BASE = 0x00400000
+GWORLD = 0x02066BF8
+SERVERMOVE = 0x013A88D0
+CONTROLLER_VTABLES = {
+    0x01D64720, 0x01D651D8, 0x01D65728, 0x01E24C28,
+    0x01E25180, 0x01E256D8, 0x01E25C28, 0x01E42FE0,
+}
+ANCHORS = {
+    0x008EF060: bytes.fromhex("83 EC 14 83 3D A4 E9 05"),
+    0x015E0AD0: bytes.fromhex("83 EC 10 8B 44 24"),
+    0x00BE82E0: bytes.fromhex("83 EC 5C"),
+}
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pid", type=int)
+    parser.add_argument("--seconds", type=float, default=90.0)
+    parser.add_argument("--interval-ms", type=float, default=20.0)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if os.name != "nt":
+        parser.error("Windows only; run beside the live PH AFDEV server")
+    if not 0 < args.seconds <= 600:
+        parser.error("--seconds must be between 0 and 600")
+    if not 10 <= args.interval_ms <= 1000:
+        parser.error("--interval-ms must be between 10 and 1000")
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.ReadProcessMemory.argtypes = [
+        wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel.ReadProcessMemory.restype = wintypes.BOOL
+    kernel.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    psapi.EnumProcesses.argtypes = [
+        ctypes.POINTER(wintypes.DWORD), wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    psapi.EnumProcesses.restype = wintypes.BOOL
+
+    def image_name(pid):
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ""
+        try:
+            size = wintypes.DWORD(32768)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return Path(buf.value).name.lower()
+            return ""
+        finally:
+            kernel.CloseHandle(handle)
+
+    pid = args.pid
+    if pid is None:
+        ids = (wintypes.DWORD * 65536)()
+        used = wintypes.DWORD()
+        if not psapi.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(used)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        candidates = [
+            int(p) for p in ids[:used.value // ctypes.sizeof(wintypes.DWORD)]
+            if image_name(p) == "tgame_afdev.exe"
+        ]
+        if len(candidates) != 1:
+            parser.error("expected one TGame_AFDEV.exe; use --pid with a PID from "
+                         f"Task Manager (found {candidates})")
+        pid = candidates[0]
+    if image_name(pid) != "tgame_afdev.exe":
+        parser.error("--pid must identify TGame_AFDEV.exe")
+
+    # VM_READ + QUERY_LIMITED_INFORMATION only; no write or thread access.
+    handle = kernel.OpenProcess(0x0010 | 0x1000, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        def read(address, size):
+            if not 0 < address < 0x100000000 or not 0 < size <= 400000:
+                raise ValueError("invalid PH read range")
+            buf = ctypes.create_string_buffer(size)
+            used = ctypes.c_size_t()
+            if not kernel.ReadProcessMemory(
+                handle, ctypes.c_void_p(address), buf, size, ctypes.byref(used)
+            ) or used.value != size:
+                raise OSError("process memory unavailable")
+            return buf.raw
+
+        def u32(address):
+            return struct.unpack("<I", read(address, 4))[0]
+
+        if read(IMAGE_BASE, 2) != b"MZ":
+            raise ValueError("unexpected PH image base")
+        for address, expected in ANCHORS.items():
+            if read(address, len(expected)) != expected:
+                raise ValueError(f"unsupported PH native anchor at 0x{address:08X}")
+        stub = read(SERVERMOVE, 5)
+        if stub != bytes.fromhex("C2 28 00 CC CC") and stub[0] != 0xE9:
+            raise ValueError("unsupported ServerMove entry")
+
+        def actors():
+            world = u32(GWORLD)
+            if not world:
+                return world, []
+            level = u32(world + 0x50)
+            if not level:
+                return world, []
+            data, count, capacity = struct.unpack("<III", read(level + 0x3C, 12))
+            if count > capacity or count > 100000:
+                raise ValueError("invalid persistent-level actor array")
+            pointers = struct.unpack("<" + "I" * count, read(data, count * 4)) if count else ()
+            controllers = []
+            for actor in pointers:
+                if not actor:
+                    continue
+                try:
+                    if u32(actor) in CONTROLLER_VTABLES:
+                        controllers.append(actor)
+                except OSError:
+                    continue
+            return world, controllers
+
+        def snapshot(controller):
+            body = read(controller, 0x414)
+            pawn = struct.unpack_from("<I", body, 0x1D8)[0]
+            row = {
+                "controller": f"0x{controller:08X}",
+                "vtable": f"0x{struct.unpack_from('<I', body)[0]:08X}",
+                "pawn": f"0x{pawn:08X}",
+                "acknowledged_pawn": f"0x{struct.unpack_from('<I', body, 0x390)[0]:08X}",
+                "controller_rotation": struct.unpack_from("<iii", body, 0x60),
+                "move_timestamp": struct.unpack_from("<f", body, 0x3F8)[0],
+                "server_move_time": struct.unpack_from("<f", body, 0x400)[0],
+            }
+            if pawn:
+                p = read(pawn, 0x14C)
+                row.update(
+                    pawn_vtable=f"0x{struct.unpack_from('<I', p)[0]:08X}",
+                    position=struct.unpack_from("<fff", p, 0x54),
+                    pawn_rotation=struct.unpack_from("<iii", p, 0x60),
+                    physics=p[0x94],
+                    velocity=struct.unpack_from("<fff", p, 0x140),
+                )
+                heading = (row["controller_rotation"][1] - row["pawn_rotation"][1]) & 0xFFFF
+                row["heading_difference_degrees"] = min(heading, 65536 - heading) * 360 / 65536
+            return row
+
+        output = args.output or Path(__file__).resolve().with_name(
+            "af_movement_" + time.strftime("%Y%m%d_%H%M%S") + f"_{pid}.jsonl"
+        )
+        output.parent.mkdir(parents=True, exist_ok=True)
+        began = time.monotonic()
+        refresh_at = began
+        controllers = []
+        world = 0
+        samples = 0
+        errors = 0
+        print(f"Read-only capture: PID {pid}, {args.seconds:g}s -> {output}")
+        print("Reproduce the jump pad and purchase while facing backward.")
+        with output.open("x", encoding="utf-8", buffering=1) as log:
+            def emit(row):
+                log.write(json.dumps(row, allow_nan=True) + "\n")
+            emit({
+                "event": "start", "pid": pid, "build": "PH 1.0.0.24",
+                "interval_ms": args.interval_ms, "servermove_entry": stub.hex(),
+                "limitations": "sampling only; no event-hook or causal attribution",
+            })
+            try:
+                while time.monotonic() - began < args.seconds:
+                    now = time.monotonic()
+                    try:
+                        if now >= refresh_at:
+                            world, controllers = actors()
+                            refresh_at = now + 0.5
+                            emit({"event": "controllers", "t": now - began,
+                                  "world": f"0x{world:08X}",
+                                  "controllers": [f"0x{x:08X}" for x in controllers]})
+                        for controller in controllers:
+                            try:
+                                row = snapshot(controller)
+                                emit({"event": "sample", "t": time.monotonic() - began, **row})
+                                samples += 1
+                            except (OSError, ValueError, struct.error):
+                                errors += 1
+                    except (OSError, ValueError, struct.error):
+                        errors += 1
+                    time.sleep(args.interval_ms / 1000)
+            except KeyboardInterrupt:
+                pass
+            emit({"event": "end", "samples": samples, "read_errors": errors})
+        print(f"Saved {samples} samples ({errors} transient read failures): {output}")
+        if not samples:
+            print("No supported controllers observed. Create/join the affected room and rerun.")
+            return 2
+        return 0
+    finally:
+        kernel.CloseHandle(handle)
+
+if __name__ == "__main__":
+    raise SystemExit(main())
