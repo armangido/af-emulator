@@ -243,6 +243,50 @@ def _correction_redirect(code_va: int) -> bytes:
     ) + bytes.fromhex("90 90 90"))
 
 
+# Assembly source: tools/research/servermove_launch_guard_x86.S.
+# PH reflection: Pawn.JumpZ +0x2A8; native MoveAutonomous maps input
+# bit 0x20 to controller +0x384 bit 0x02. A boost is inferred, not a pad hook.
+# Launch-scoped candidate. Code is RX; the bounded per-controller flight table
+# occupies a separate RW section. No runtime allocation or game field writes.
+_LAUNCH_TEMPLATE = bytes.fromhex("85ed0f85fcffffff85ff0f84b3000000505152ba44332211b94000000031c039327427837a0800750685c0750289d083c210e2eb85c00f848400000089c28932897a04c7420800000000397a04740a897a04c742080000000080bf94000000027409c7420800000000eb55807c245800744ef6868403000002752a8b87a802000085c07e203d0000807f73198b8f4801000081f90000807f730b39c17e07c7420801000000837a080074155a59580f2f05843ea1010f86fcffffffe9fcffffff5a595885ed0f84fcffffffe9fcffffff")
+_LAUNCH_RELOCS = {0x04: 0x008F27EB, 0xB7: 0x008F2AF2,
+                  0xBC: 0x008F27EB, 0xC7: 0x008F295B, 0xCC: 0x008F27EB}
+
+
+def _launch_guard(code_va: int, state_va: int) -> bytes:
+    code = bytearray(_LAUNCH_TEMPLATE)
+    marker = struct.pack("<I", 0x11223344)
+    if code.count(marker) != 1:
+        raise RuntimeError("launch state relocation mismatch")
+    code[code.index(marker):code.index(marker) + 4] = struct.pack("<I", state_va)
+    for offset, target in _LAUNCH_RELOCS.items():
+        struct.pack_into("<i", code, offset, target - (code_va + offset + 4))
+    return bytes(code)
+
+
+def _launch_sections(pe, data):
+    code = [x for x in pe.sections if x["name"] == ".afl6"]
+    state = [x for x in pe.sections if x["name"] == ".afld6"]
+    if not code and not state:
+        return None
+    if len(code) != 1 or len(state) != 1:
+        raise RuntimeError("incomplete or duplicate launch sections")
+    code, state = code[0], state[0]
+    va, state_va = pe.image_base + code["rva"], pe.image_base + state["rva"]
+    expected = _launch_guard(va, state_va)
+    if (code["chars"] != 0x60000020 or state["chars"] != 0xC0000040
+            or code["vsize"] != len(expected) or code["raw_size"] < len(expected)
+            or state["vsize"] != 1024 or state["raw_size"] < 1024
+            or data[code["raw"]:code["raw"] + len(expected)] != expected
+            or any(data[state["raw"]:state["raw"] + state["raw_size"]])):
+        raise RuntimeError("launch guard/table validation failed")
+    return va
+
+
+def _launch_redirect(va):
+    return b"\xE9" + struct.pack("<i", va - (CORRECTION_BRANCH + 5)) + b"\x90" * 3
+
+
 def _validate_correction(pe: PE32, data: bytes, code_va=None) -> None:
     anchors = {
         0x008F27B7: bytes.fromhex("F3 0F 10 54 24 18  F3 0F 10 44 24 1C"),
@@ -409,11 +453,18 @@ def classify(path: Path) -> dict:
         _validate_build(pe, data, require_stock_stub=False)
         branch_raw = pe.va_to_raw(CORRECTION_BRANCH)
         native = data[branch_raw:branch_raw + 8] == CORRECTION_ORIGINAL
-        _validate_correction(pe, data, None if native else code_va)
+        launch_va = _launch_sections(pe, data)
+        launch = launch_va is not None and data[branch_raw:branch_raw + 8] == _launch_redirect(launch_va)
+        if launch:
+            canonical = bytearray(data)
+            canonical[branch_raw:branch_raw + 8] = CORRECTION_ORIGINAL
+            _validate_correction(pe, bytes(canonical))
+        else:
+            _validate_correction(pe, data, None if native else code_va)
         return {
             "status": "already-patched", "path": str(path),
             "sha256": _sha(data), "servermove_va": f"0x{code_va:08X}",
-            "correction_policy": "native" if native else "server",
+            "correction_policy": "launch" if launch else ("native" if native else "server"),
             "message": "ServerMove-v5 correction ABI installed; gameplay verification pending",
         }
     except Exception as exc:
@@ -513,22 +564,57 @@ def apply_patch(path: Path) -> dict:
         temporary.unlink(missing_ok=True)
 
 
-def set_correction_policy(path: Path, policy: str) -> dict:
-    """Toggle only the correction branch after validating the entire v5 image."""
+def install_launch_policy(path: Path) -> dict:
     before = classify(path)
+    if before.get("correction_policy") == "launch":
+        return before
     if before["status"] != "already-patched":
         raise RuntimeError("install verified v5 first: " + before["message"])
-    if before["correction_policy"] == policy:
-        return before
     original = path.read_bytes()
     if _sha(original) != before["sha256"]:
         raise RuntimeError("input changed during validation")
     pe = PE32(original)
-    code_va = int(before["servermove_va"], 16)
-    raw = pe.va_to_raw(CORRECTION_BRANCH)
+    launch_va = _launch_sections(pe, original)
     out = bytearray(original)
-    out[raw:raw + 8] = (CORRECTION_ORIGINAL if policy == "native"
-                        else _correction_redirect(code_va))
+    if launch_va is None:
+        new_header = pe.sec_table + pe.nsec * 40
+        first_raw = min(x["raw"] for x in pe.sections if x["raw"])
+        if (new_header + 80 > min(pe.size_of_headers, first_raw)
+                or any(original[new_header:new_header + 80])):
+            raise RuntimeError("no two free PE section headers for launch policy")
+        rva = _align(max(x["rva"] + max(x["vsize"], x["raw_size"])
+                         for x in pe.sections), pe.section_alignment)
+        launch_va = pe.image_base + rva
+        state_rva = _align(rva + len(_LAUNCH_TEMPLATE), pe.section_alignment)
+        guard = _launch_guard(launch_va, pe.image_base + state_rva)
+        added_code = added_data = 0
+        for i, (name, sec_rva, payload, chars) in enumerate((
+                (b".afl6", rva, guard, 0x60000020),
+                (b".afld6", state_rva, bytes(1024), 0xC0000040))):
+            raw = _align(len(out), pe.file_alignment)
+            raw_size = _align(len(payload), pe.file_alignment)
+            out.extend(bytes(raw + raw_size - len(out)))
+            out[raw:raw + len(payload)] = payload
+            header = struct.pack("<8sIIIIIIHHI", name, len(payload), sec_rva,
+                                 raw_size, raw, 0, 0, 0, 0, chars)
+            out[new_header + i * 40:new_header + (i + 1) * 40] = header
+            if i == 0:
+                added_code = raw_size
+            else:
+                added_data = raw_size
+        struct.pack_into("<H", out, pe.coff + 2, pe.nsec + 2)
+        struct.pack_into("<I", out, pe.opt + 4, pe.size_of_code + added_code)
+        initialized = struct.unpack_from("<I", original, pe.opt + 8)[0]
+        struct.pack_into("<I", out, pe.opt + 8, initialized + added_data)
+        struct.pack_into("<I", out, pe.opt + 56,
+                         _align(state_rva + 1024, pe.section_alignment))
+    raw = pe.va_to_raw(CORRECTION_BRANCH)
+    out[raw:raw + 8] = _launch_redirect(launch_va)
+    struct.pack_into("<I", out, pe.opt + 64, 0)
+    return _replace_policy_image(path, original, out, "launch")
+
+
+def _replace_policy_image(path, original, out, policy):
     temporary = path.with_name(path.name + ".correction-policy.tmp")
     backup = path.with_name(path.name + ".correction-" + _sha(original)[:16] + ".bak")
     try:
@@ -554,11 +640,32 @@ def set_correction_policy(path: Path, policy: str) -> dict:
         temporary.unlink(missing_ok=True)
 
 
+def set_correction_policy(path: Path, policy: str) -> dict:
+    """Toggle only the correction branch after validating the entire v5 image."""
+    before = classify(path)
+    if before["status"] != "already-patched":
+        raise RuntimeError("install verified v5 first: " + before["message"])
+    if before["correction_policy"] == policy:
+        return before
+    original = path.read_bytes()
+    if _sha(original) != before["sha256"]:
+        raise RuntimeError("input changed during validation")
+    pe = PE32(original)
+    code_va = int(before["servermove_va"], 16)
+    raw = pe.va_to_raw(CORRECTION_BRANCH)
+    out = bytearray(original)
+    out[raw:raw + 8] = (CORRECTION_ORIGINAL if policy == "native"
+                        else _correction_redirect(code_va))
+    return _replace_policy_image(path, original, out, policy)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("path", type=Path, help="local TGame_AFDEV.exe")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--apply", action="store_true")
+    actions.add_argument("--launch-correction", action="store_true",
+                         help="experimental protection only for detected boosted flights")
     actions.add_argument("--native-correction", action="store_true",
                          help="retain v5 ABI repair and restore native correction")
     actions.add_argument("--server-correction", action="store_true",
@@ -567,7 +674,9 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        if args.native_correction or args.server_correction:
+        if args.launch_correction:
+            result = install_launch_policy(args.path)
+        elif args.native_correction or args.server_correction:
             result = set_correction_policy(
                 args.path, "native" if args.native_correction else "server")
         else:

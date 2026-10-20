@@ -76,6 +76,14 @@ def inspect_patch(read):
                     and any(x["name"] == ".afm5" and x["va"] == target for x in sections)):
                 state = ("v5-candidate-signatures" if guard == expected_guard
                          else "v5-abi-native-signatures")
+            launch = next((x for x in sections if x["name"] == ".afl6"), None)
+            table = next((x for x in sections if x["name"] == ".afld6"), None)
+            if launch and table and call_site == expected_call:
+                launch_redirect = b"\xE9" + struct.pack(
+                    "<i", launch["va"] - (guard_va + 5)) + b"\x90" * 3
+                if (guard == launch_redirect
+                        and read(launch["va"], 4) == bytes.fromhex("85 ED 0F 85")):
+                    state = "v5-launch-scoped-signatures"
     return {
         "patch_state": state, "signatures_only": True,
         "servermove_entry": stub.hex(),
@@ -185,7 +193,7 @@ def main() -> int:
         patch = inspect_patch(read)
         print("Live executable:", executable)
         print(json.dumps(patch, indent=2))
-        if args.require_v5 and patch["patch_state"] not in ("v5-candidate-signatures", "v5-abi-native-signatures"):
+        if args.require_v5 and patch["patch_state"] not in ("v5-candidate-signatures", "v5-abi-native-signatures", "v5-launch-scoped-signatures"):
             raise ValueError("live v5 signatures do not match; capture was not started")
         if args.inspect_only:
             return 0
@@ -223,14 +231,16 @@ def main() -> int:
                 "controller_rotation": struct.unpack_from("<iii", body, 0x60),
                 "move_timestamp": struct.unpack_from("<f", body, 0x3F8)[0],
                 "server_move_time": struct.unpack_from("<f", body, 0x400)[0],
+                "pressed_jump": bool(struct.unpack_from("<I", body, 0x384)[0] & 2),
             }
             if pawn:
-                p = read(pawn, 0x14C)
+                p = read(pawn, 0x2AC)
                 row.update(
                     pawn_vtable=f"0x{struct.unpack_from('<I', p)[0]:08X}",
                     position=struct.unpack_from("<fff", p, 0x54),
                     pawn_rotation=struct.unpack_from("<iii", p, 0x60),
                     physics=p[0x94],
+                    jump_z=struct.unpack_from("<f", p, 0x2A8)[0],
                     velocity=struct.unpack_from("<fff", p, 0x140),
                 )
                 heading = (row["controller_rotation"][1] - row["pawn_rotation"][1]) & 0xFFFF

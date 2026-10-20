@@ -1,0 +1,80 @@
+# Original launch-scoped policy guard; GNU as --32, Intel syntax.
+# Embedded by tgame_servermove_v5.py; runtime users need only Python.
+# 0x11223344 is the RW state-table VA relocation.
+# forced=0x008F27EB; good=0x008F2AF2; legacy=0x008F295B.
+# Preserve native EBP forced adjustments. Track 64 controller/pawn flights;
+# full table falls back to native. Grounded updates or pawn changes clear state.
+.intel_syntax noprefix
+.code32
+.global _start
+_start:
+ test ebp,ebp
+ jne forced
+ test edi,edi
+ je native
+ push eax
+ push ecx
+ push edx
+ mov edx,0x11223344
+ mov ecx,64
+ xor eax,eax
+scan:
+ cmp DWORD PTR [edx],esi
+ je found
+ cmp DWORD PTR [edx+8],0
+ jne next
+ test eax,eax
+ jne next
+ mov eax,edx
+next:
+ add edx,16
+ loop scan
+ test eax,eax
+ je fallback
+ mov edx,eax
+ mov DWORD PTR [edx],esi
+ mov DWORD PTR [edx+4],edi
+ mov DWORD PTR [edx+8],0
+found:
+ cmp DWORD PTR [edx+4],edi
+ je physics
+ mov DWORD PTR [edx+4],edi
+ mov DWORD PTR [edx+8],0
+physics:
+ cmp BYTE PTR [edi+0x94],2
+ je airborne
+ mov DWORD PTR [edx+8],0
+ jmp fallback
+airborne:
+ cmp BYTE PTR [esp+0x58],0
+ je fallback
+ test BYTE PTR [esi+0x384],2
+ jne active
+ mov eax,DWORD PTR [edi+0x2a8]
+ test eax,eax
+ jle active
+ cmp eax,0x7f800000
+ jae active
+ mov ecx,DWORD PTR [edi+0x148]
+ cmp ecx,0x7f800000
+ jae active
+ cmp ecx,eax
+ jle active
+ mov DWORD PTR [edx+8],1
+active:
+ cmp DWORD PTR [edx+8],0
+ je fallback
+ pop edx
+ pop ecx
+ pop eax
+ comiss xmm0,DWORD PTR ds:0x1a13e84
+ jbe good
+ jmp forced
+fallback:
+ pop edx
+ pop ecx
+ pop eax
+native:
+ test ebp,ebp
+ je legacy
+ jmp forced
