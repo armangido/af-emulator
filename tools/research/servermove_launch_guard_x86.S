@@ -2,8 +2,11 @@
 # Embedded by tgame_servermove_v5.py; runtime users need only Python.
 # 0x11223344 is the RW state-table VA relocation.
 # forced=0x008F27EB; legacy=0x008F295B.
-# Revision 3 checks only squared vertical error at native ESP+0x1C.
-# Horizontal discrepancies with small vertical error use native handling.
+# Revision 4 checks only squared vertical error at native ESP+0x1C.
+# With small vertical error, protected flights ACK the simulation without
+# adopting stale client XY; large vertical error takes native adjustment.
+# The explicit near-JBE relocation below is patched to native ACK 0x008F2AF2
+# by the Python emitter. Earlier v3 guard bytes remain available for upgrades.
 # Preserve native EBP forced adjustments. Track 64 controller/pawn flights;
 # full table falls back to native. Grounded updates or pawn changes clear state.
 .intel_syntax noprefix
@@ -84,7 +87,10 @@ active:
  movss xmm3,DWORD PTR [esp+0x1c]
  mulss xmm3,xmm3
  comiss xmm3,DWORD PTR ds:0x1a13e84
- jbe native
+ # JBE rel32 (not a short branch): assembler-compatible placeholder.
+ # The installer writes target 0x008F2AF2 relative to this operand.
+ .byte 0x0f, 0x86
+ .long 0xfffffffc
  jmp forced
 fallback:
  pop edx
