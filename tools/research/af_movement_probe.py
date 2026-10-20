@@ -119,6 +119,9 @@ def main() -> int:
     parser.add_argument("--require-v5", action="store_true", help="refuse capture unless live v5 signatures match")
     parser.add_argument("--seconds", type=float, default=90.0)
     parser.add_argument("--interval-ms", type=float, default=20.0)
+    parser.add_argument("--raw-pawn", action="store_true",
+                        help="also log raw pawn bytes 0x000-0x600 (hex) whenever they change, "
+                             "for offline diffing of frozen versus responsive air states")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if os.name != "nt":
@@ -239,6 +242,8 @@ def main() -> int:
                     continue
             return world, controllers
 
+        raw_last = {}
+
         def snapshot(controller):
             body = read(controller, 0x458)
             pawn = struct.unpack_from("<I", body, 0x1D8)[0]
@@ -289,6 +294,18 @@ def main() -> int:
                     acceleration=struct.unpack_from("<fff", p, 0x14C),
                     velocity=struct.unpack_from("<fff", p, 0x140),
                 )
+                if args.raw_pawn:
+                    try:
+                        raw = read(pawn, 0x600)
+                        # Volatile fields change every tick; mask them so only state/flag changes log.
+                        masked = bytearray(raw)
+                        for lo, hi in ((0x54, 0x6C), (0x140, 0x158)):
+                            masked[lo:hi] = bytes(hi - lo)
+                        if raw_last.get(pawn) != bytes(masked):
+                            raw_last[pawn] = bytes(masked)
+                            row["pawn_raw_hex"] = raw.hex()
+                    except OSError as exc:
+                        row["pawn_raw_read_error"] = str(exc)
                 heading = (row["controller_rotation"][1] - row["pawn_rotation"][1]) & 0xFFFF
                 row["heading_difference_degrees"] = min(heading, 65536 - heading) * 360 / 65536
             return row
