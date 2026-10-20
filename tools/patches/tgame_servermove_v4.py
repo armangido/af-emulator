@@ -29,7 +29,8 @@ STOCK_STUB = bytes.fromhex("C2 28 00 CC CC")
 
 # Exact 639-byte v4 body produced by the validated reconstruction at VA 0x025BE000.
 # Internal branches are position-independent. The six external CALL rel32 operands
-# are regenerated for the actual .afm4 VA before installation.
+# and three absolute references to the embedded acceleration scale are
+# regenerated for the actual .afm4 VA before installation.
 _BRIDGE_TEMPLATE = base64.b64decode(
     "VYvsU1ZXg+wwi/GLntgBAACF2w+EVgIAAPMPEEUI8w8QjvgDAAAPL8gPg0ACAACLhpADAAA7ww+EQgAAAA9XwPMPEUXw8w8RRezzDxFF6Ild0GoAjUXQUGoA/zU8PwYC/zU4PwYCi87ok8Dy/VCLBouAIAEAAIvO/9DpNgAAAPMPEEUM8w9ZBXviWwLzDxFF8PMPEEUQ8w9ZBXviWwLzDxFF7PMPEEUU8w9ZBXviWwLzDxFF6PMPEEUI8w9chvgDAADzD12GiAMAAPMPEUXk/3Xki87ohw8z/oXAD4UNAAAAD1fA8w8RReTpEgAAAPMPEEXk8w9Zg5AAAADzDxFF5ItFCImG+AMAAIsN+GsGAoXJD4Q+AAAA6GRYfv7ZXeCLReCJhgAEAACLRfAl////f4tN7IHh////fwvBi03ogeH///9/C8EPhAkAAACLReCJhhAEAACLRSyL0CX//wAAweoQagBSUIvO6HOhYv6LhpADAAA7ww+F9AAAAIuGYAAAAA+2i5QAAACD+QEPhBEAAACD+QIPhAgAAACJRdzpBQAAADPAiUXci4ZkAAAAiUXYi0UoJf8AAADB4AiJRdT/deT/ddT/ddj/ddyLy+j/KAL/8w8QReQPV9IPL8IPhmMAAACLDfhrBgKFyQ+EVQAAAGoA6Knfff6FwA+ERgAAAIO4rAMAAAAPhTkAAACLlmgAAAArVdRSi45kAAAAK03YUYuGYAAAACtF3FD/dej/dez/dfD/dST/deSLBou40AQAAIvO/9eLPou/zAQAAP91LP91KP91JP91IP91HP91GP91FP91EP91DP91CIvO/9eDxDBfXluL5V3CKADNzMw9"
 )
@@ -42,6 +43,12 @@ _EXTERNAL_CALLS = {
     0x1CC: 0x015E0AD0,  # FaceRotation thunk
     0x1F2: 0x00D9C1A0,  # UWorld::GetWorldInfo
 }
+
+# MULSS xmm0, [absolute-address] operands referring to the trailing float 0.1.
+# These are absolute addresses, unlike the relative internal branches above.
+_TEMPLATE_VA = 0x025BE000
+_ACCEL_SCALE_OFFSET = 0x27B
+_ACCEL_SCALE_INSTRUCTIONS = (0x084, 0x096, 0x0A8)
 
 KNOWN_VTABLES = {
     "TGPlayerController": (0x01D64720, MOVEAUTO_IMPL, SERVERMOVE_STUB),
@@ -128,6 +135,16 @@ def _bridge_for(code_va: int) -> bytes:
             raise RuntimeError(f"embedded CALL opcode mismatch at +0x{insn_off:X}")
         disp = target - (code_va + insn_off + 5)
         struct.pack_into("<i", code, insn_off + 1, disp)
+    if code[_ACCEL_SCALE_OFFSET:] != struct.pack("<f", 0.1):
+        raise RuntimeError("embedded acceleration scale mismatch")
+    for insn_off in _ACCEL_SCALE_INSTRUCTIONS:
+        if code[insn_off:insn_off + 4] != bytes.fromhex("F3 0F 59 05"):
+            raise RuntimeError("embedded acceleration MULSS opcode mismatch")
+        if struct.unpack_from("<I", code, insn_off + 4)[0] != (
+            _TEMPLATE_VA + _ACCEL_SCALE_OFFSET
+        ):
+            raise RuntimeError("embedded acceleration scale reference mismatch")
+        struct.pack_into("<I", code, insn_off + 4, code_va + _ACCEL_SCALE_OFFSET)
     return bytes(code)
 
 

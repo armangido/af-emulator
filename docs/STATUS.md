@@ -120,3 +120,18 @@ This reduces resident physical memory by evicting cold pages. It does not free g
 To disable before starting the emulator in PowerShell: `$env:AF_DS_TRIM_WORKING_SET = "0"`.
 
 Validation: Python syntax and bounded source checks; Windows live memory and gameplay verification remains pending.
+
+
+## ServerMove wrapper audit (2026-10-20)
+
+Review scope: current 639-byte ServerMove-v4 template, relocation builder, loader verification, and native callees in the uploaded PH AFDEV dump. This is a partial static audit, not certification of every movement mode.
+
+- Confirmed defect: the three MULSS instructions at body offsets 0x084, 0x096 and 0x0A8 contain absolute pointers to the embedded 0.1 acceleration scale at template VA 0x025BE27B. Previously only six CALL operands were relocated. When .afm4 is placed elsewhere, acceleration reads the wrong address, potentially corrupting movement or faulting.
+- Fix: validate and relocate all three data references to actual body VA + 0x27B. At the observed dump placement 0x025BE000, output remains byte-for-byte identical to the previously live-verified body. Existing correctly placed installations do not require replacement.
+- Checked: wrapper preserves EBX/ESI/EDI/EBP and returns with 40-byte argument cleanup. Dump-native CheckSpeedHack, FaceRotation thunk and MoveAutonomous return with 4-, 16- and 32-byte cleanup respectively, matching the wrapper's argument pushes. These checks do not prove every callback path or full gameplay fidelity.
+- Unresolved: the wrapper captures rotation after SetRotation. Its yaw delta passed to MoveAutonomous is consequently zero under normal SetRotation behavior. Determine the intended PH delta semantics from a compatible original ServerMove implementation before altering this path.
+- Known gap: exact Pawn.MaxPitchLimit offset and swimming/flying pitch clamp remain unrecovered.
+- Loader limitation: live validation checks the redirect and 32-byte body prefix, rather than the complete relocated body. Disk classify validates the complete body; direct/manual loader launches have weaker coverage.
+- Evidence: bounded Python checks passed for all six call targets and three scale reads at body VAs 0x025BE000, 0x02600000 and 0x027AB000; original-layout SHA256 remains da3cabb501ac8d4eb937aba3759864e029c63af97d2a5964b26e72685c9429c4. No new Windows gameplay run was performed.
+
+Next: verify a relocated local AFDEV image on Windows, recover original rotation/pitch behavior, and strengthen live validation without changing standalone loader packaging. Do not describe this audit as proof of complete stock equivalence.
