@@ -216,3 +216,10 @@ Added explicit `--launch-correction` in tools/patches/tgame_servermove_v5.py. It
 Evidence: PH dump reflection resolves Engine.Pawn.JumpZ to +0x2A8; disassembly of native MoveAutonomous maps input bit 0x20 to controller +0x384 bit 0x02. Assembly source is tools/research/servermove_launch_guard_x86.S; runtime installation needs only Python. Probe recognizes v5-launch-scoped-signatures and records JumpZ and pressed_jump.
 
 Bounded offline x86 checks pass for native ordinary-jump fallback, jump-input exclusion, boost activation, protected ascent/descent, landing/pawn reset, small-error ACK, skipped simulation, stack cleanup, policy toggles, full-body corruption rejection and v4 launcher compatibility. These synthetic cases do not establish live mutant gameplay correctness. Detection is a heuristic: a special ability exceeding JumpZ without jump input may also activate protection, and a launch not exceeding JumpZ may be missed. No live fix claimed; next step is a mutant/trampoline capture with this explicit candidate. Mech purchase heading remains unresolved.
+
+
+### Launch policy installer header-space repair (2026-10-20)
+
+The user image rejected the two-section launch layout because no two free PE headers remain. The rejection occurred before any write. New --launch-correction installs now place the unchanged launch guard in verified zero .afm5 raw padding and extend that final virtual section with a zero-filled 1 KiB flight table. No extra headers, file growth or section relocation is needed. The combined .afm5 section becomes RWX to permit table writes; earlier split RX/RW layouts remain validated and supported. Exact v5 body/guard checks, empty-padding checks, final-section checks, backups and reversible policy switches remain enforced.
+
+Verified against a synthetic header-full image: section count and file length unchanged, launch policy installs and the live signature probe identifies it; v4 loader validation succeeds and modified guard bytes are rejected. Existing bounded x86 movement cases pass with the compact layout. This repairs installation only; live mutant/trampoline behavior remains unverified.

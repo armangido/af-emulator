@@ -84,6 +84,13 @@ def inspect_patch(read):
                 if (guard == launch_redirect
                         and read(launch["va"], 4) == bytes.fromhex("85 ED 0F 85")):
                     state = "v5-launch-scoped-signatures"
+            compact_guard_va = target + 0x310
+            compact_redirect = b"\xE9" + struct.pack(
+                "<i", compact_guard_va - (guard_va + 5)) + b"\x90" * 3
+            if (call_site == expected_call and guard == compact_redirect
+                    and any(x["name"] == ".afm5" and x["va"] == target for x in sections)
+                    and read(compact_guard_va, 4) == bytes.fromhex("85 ED 0F 85")):
+                state = "v5-launch-scoped-signatures"
     return {
         "patch_state": state, "signatures_only": True,
         "servermove_entry": stub.hex(),

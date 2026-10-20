@@ -246,8 +246,9 @@ def _correction_redirect(code_va: int) -> bytes:
 # Assembly source: tools/research/servermove_launch_guard_x86.S.
 # PH reflection: Pawn.JumpZ +0x2A8; native MoveAutonomous maps input
 # bit 0x20 to controller +0x384 bit 0x02. A boost is inferred, not a pad hook.
-# Launch-scoped candidate. Code is RX; the bounded per-controller flight table
-# occupies a separate RW section. No runtime allocation or game field writes.
+# Launch-scoped candidate. New installs reuse .afm5 padding and a zero-filled
+# virtual tail; the combined section is RWX. Legacy split RX/RW sections are
+# still recognized. No runtime allocation or game field writes.
 _LAUNCH_TEMPLATE = bytes.fromhex("85ed0f85fcffffff85ff0f84b3000000505152ba44332211b94000000031c039327427837a0800750685c0750289d083c210e2eb85c00f848400000089c28932897a04c7420800000000397a04740a897a04c742080000000080bf94000000027409c7420800000000eb55807c245800744ef6868403000002752a8b87a802000085c07e203d0000807f73198b8f4801000081f90000807f730b39c17e07c7420801000000837a080074155a59580f2f05843ea1010f86fcffffffe9fcffffff5a595885ed0f84fcffffffe9fcffffff")
 _LAUNCH_RELOCS = {0x04: 0x008F27EB, 0xB7: 0x008F2AF2,
                   0xBC: 0x008F27EB, 0xC7: 0x008F295B, 0xCC: 0x008F27EB}
@@ -268,7 +269,21 @@ def _launch_sections(pe, data):
     code = [x for x in pe.sections if x["name"] == ".afl6"]
     state = [x for x in pe.sections if x["name"] == ".afld6"]
     if not code and not state:
-        return None
+        sections = [x for x in pe.sections if x["name"] == ".afm5"]
+        if len(sections) != 1 or sections[0]["chars"] != 0xE0000020:
+            return None
+        section = sections[0]
+        base_va = pe.image_base + section["rva"]
+        offset = _align(len(_bridge_for(base_va)), 16)
+        state_offset = _align(section["raw_size"], pe.section_alignment)
+        guard = _launch_guard(base_va + offset, base_va + state_offset)
+        if (section["vsize"] != state_offset + 1024
+                or offset + len(guard) > section["raw_size"]
+                or data[section["raw"] + offset:section["raw"] + offset + len(guard)] != guard
+                or any(data[section["raw"] + offset + len(guard):section["raw"] + section["raw_size"]])
+                or any(x["rva"] > section["rva"] for x in pe.sections)):
+            raise RuntimeError("extended .afm5 launch guard validation failed")
+        return base_va + offset
     if len(code) != 1 or len(state) != 1:
         raise RuntimeError("incomplete or duplicate launch sections")
     code, state = code[0], state[0]
@@ -577,37 +592,25 @@ def install_launch_policy(path: Path) -> dict:
     launch_va = _launch_sections(pe, original)
     out = bytearray(original)
     if launch_va is None:
-        new_header = pe.sec_table + pe.nsec * 40
-        first_raw = min(x["raw"] for x in pe.sections if x["raw"])
-        if (new_header + 80 > min(pe.size_of_headers, first_raw)
-                or any(original[new_header:new_header + 80])):
-            raise RuntimeError("no two free PE section headers for launch policy")
-        rva = _align(max(x["rva"] + max(x["vsize"], x["raw_size"])
-                         for x in pe.sections), pe.section_alignment)
-        launch_va = pe.image_base + rva
-        state_rva = _align(rva + len(_LAUNCH_TEMPLATE), pe.section_alignment)
-        guard = _launch_guard(launch_va, pe.image_base + state_rva)
-        added_code = added_data = 0
-        for i, (name, sec_rva, payload, chars) in enumerate((
-                (b".afl6", rva, guard, 0x60000020),
-                (b".afld6", state_rva, bytes(1024), 0xC0000040))):
-            raw = _align(len(out), pe.file_alignment)
-            raw_size = _align(len(payload), pe.file_alignment)
-            out.extend(bytes(raw + raw_size - len(out)))
-            out[raw:raw + len(payload)] = payload
-            header = struct.pack("<8sIIIIIIHHI", name, len(payload), sec_rva,
-                                 raw_size, raw, 0, 0, 0, 0, chars)
-            out[new_header + i * 40:new_header + (i + 1) * 40] = header
-            if i == 0:
-                added_code = raw_size
-            else:
-                added_data = raw_size
-        struct.pack_into("<H", out, pe.coff + 2, pe.nsec + 2)
-        struct.pack_into("<I", out, pe.opt + 4, pe.size_of_code + added_code)
-        initialized = struct.unpack_from("<I", original, pe.opt + 8)[0]
-        struct.pack_into("<I", out, pe.opt + 8, initialized + added_data)
+        section = next(x for x in pe.sections if x["name"] == ".afm5")
+        if any(x["rva"] > section["rva"] for x in pe.sections):
+            raise RuntimeError(".afm5 must be the final virtual section")
+        base_va = pe.image_base + section["rva"]
+        offset = _align(len(_bridge_for(base_va)), 16)
+        state_offset = _align(section["raw_size"], pe.section_alignment)
+        launch_va = base_va + offset
+        guard = _launch_guard(launch_va, base_va + state_offset)
+        if offset + len(guard) > section["raw_size"]:
+            raise RuntimeError("insufficient verified .afm5 raw padding")
+        if any(original[section["raw"] + offset:section["raw"] + section["raw_size"]]):
+            raise RuntimeError(".afm5 launch padding is not empty")
+        out[section["raw"] + offset:section["raw"] + offset + len(guard)] = guard
+        # Code uses existing raw padding; state uses a zero-filled virtual tail.
+        # This combined section needs write permission for the state table.
+        struct.pack_into("<I", out, section["header"] + 8, state_offset + 1024)
+        struct.pack_into("<I", out, section["header"] + 36, 0xE0000020)
         struct.pack_into("<I", out, pe.opt + 56,
-                         _align(state_rva + 1024, pe.section_alignment))
+                         _align(section["rva"] + state_offset + 1024, pe.section_alignment))
     raw = pe.va_to_raw(CORRECTION_BRANCH)
     out[raw:raw + 8] = _launch_redirect(launch_va)
     struct.pack_into("<I", out, pe.opt + 64, 0)
