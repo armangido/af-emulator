@@ -249,18 +249,22 @@ def _correction_redirect(code_va: int) -> bytes:
 # Launch-scoped candidate. New installs reuse .afm5 padding and a zero-filled
 # virtual tail; the combined section is RWX. Legacy split RX/RW sections are
 # still recognized. No runtime allocation or game field writes.
-_LAUNCH_TEMPLATE = bytes.fromhex("85ed0f85fcffffff85ff0f84b3000000505152ba44332211b94000000031c039327427837a0800750685c0750289d083c210e2eb85c00f848400000089c28932897a04c7420800000000397a04740a897a04c742080000000080bf94000000027409c7420800000000eb55807c245800744ef6868403000002752a8b87a802000085c07e203d0000807f73198b8f4801000081f90000807f730b39c17e07c7420801000000837a080074155a59580f2f05843ea1010f86fcffffffe9fcffffff5a595885ed0f84fcffffffe9fcffffff")
-_LAUNCH_RELOCS = {0x04: 0x008F27EB, 0xB7: 0x008F2AF2,
+_LAUNCH_V1_TEMPLATE = bytes.fromhex("85ed0f85fcffffff85ff0f84b3000000505152ba44332211b94000000031c039327427837a0800750685c0750289d083c210e2eb85c00f848400000089c28932897a04c7420800000000397a04740a897a04c742080000000080bf94000000027409c7420800000000eb55807c245800744ef6868403000002752a8b87a802000085c07e203d0000807f73198b8f4801000081f90000807f730b39c17e07c7420801000000837a080074155a59580f2f05843ea1010f86fcffffffe9fcffffff5a595885ed0f84fcffffffe9fcffffff")
+_LAUNCH_V1_RELOCS = {0x04: 0x008F27EB, 0xB7: 0x008F2AF2,
                   0xBC: 0x008F27EB, 0xC7: 0x008F295B, 0xCC: 0x008F27EB}
 
+_LAUNCH_TEMPLATE = bytes.fromhex("85ed0f85fcffffff85ff0f84c9000000505152ba44332211b94000000031c039327424837a0800750685c0750289d083c210e2eb85c00f849a00000089c28932897a0483620800397a047407897a048362080080bf9400000002740683620800eb748b87480100008b4a0c89420c807c2458007461f6868403000002741685c07e393b87a80200007f3139c87e2d83620800eb428b87a802000085c07e1d3d0000807f73168b8f4801000081f90000807f730839c17e04834a0801837a080074155a59580f2f05843ea1010f86fcffffffe9fcffffff5a595885ed0f84fcffffffe9fcffffff")
+_LAUNCH_RELOCS = {0x04: 0x008F27EB, 0xCD: 0x008F2AF2,
+                  0xD2: 0x008F27EB, 0xDD: 0x008F295B, 0xE2: 0x008F27EB}
 
-def _launch_guard(code_va: int, state_va: int) -> bytes:
-    code = bytearray(_LAUNCH_TEMPLATE)
+
+def _launch_guard(code_va: int, state_va: int, legacy=False) -> bytes:
+    code = bytearray(_LAUNCH_V1_TEMPLATE if legacy else _LAUNCH_TEMPLATE)
     marker = struct.pack("<I", 0x11223344)
     if code.count(marker) != 1:
         raise RuntimeError("launch state relocation mismatch")
     code[code.index(marker):code.index(marker) + 4] = struct.pack("<I", state_va)
-    for offset, target in _LAUNCH_RELOCS.items():
+    for offset, target in (_LAUNCH_V1_RELOCS if legacy else _LAUNCH_RELOCS).items():
         struct.pack_into("<i", code, offset, target - (code_va + offset + 4))
     return bytes(code)
 
@@ -277,6 +281,8 @@ def _launch_sections(pe, data):
         offset = _align(len(_bridge_for(base_va)), 16)
         state_offset = _align(section["raw_size"], pe.section_alignment)
         guard = _launch_guard(base_va + offset, base_va + state_offset)
+        if data[section["raw"] + offset:section["raw"] + offset + len(guard)] != guard:
+            guard = _launch_guard(base_va + offset, base_va + state_offset, legacy=True)
         if (section["vsize"] != state_offset + 1024
                 or offset + len(guard) > section["raw_size"]
                 or data[section["raw"] + offset:section["raw"] + offset + len(guard)] != guard
@@ -289,6 +295,8 @@ def _launch_sections(pe, data):
     code, state = code[0], state[0]
     va, state_va = pe.image_base + code["rva"], pe.image_base + state["rva"]
     expected = _launch_guard(va, state_va)
+    if data[code["raw"]:code["raw"] + len(expected)] != expected:
+        expected = _launch_guard(va, state_va, legacy=True)
     if (code["chars"] != 0x60000020 or state["chars"] != 0xC0000040
             or code["vsize"] != len(expected) or code["raw_size"] < len(expected)
             or state["vsize"] != 1024 or state["raw_size"] < 1024
@@ -296,6 +304,16 @@ def _launch_sections(pe, data):
             or any(data[state["raw"]:state["raw"] + state["raw_size"]])):
         raise RuntimeError("launch guard/table validation failed")
     return va
+
+
+def _launch_version(pe, data, va):
+    table = next((x for x in pe.sections if x["name"] == ".afld6"), None)
+    section = next(x for x in pe.sections if x["name"] == ".afm5")
+    state_va = (pe.image_base + table["rva"] if table else
+                pe.image_base + section["rva"] + _align(section["raw_size"], pe.section_alignment))
+    expected = _launch_guard(va, state_va)
+    raw = pe.va_to_raw(va)
+    return 2 if data[raw:raw + len(expected)] == expected else 1
 
 
 def _launch_redirect(va):
@@ -480,6 +498,7 @@ def classify(path: Path) -> dict:
             "status": "already-patched", "path": str(path),
             "sha256": _sha(data), "servermove_va": f"0x{code_va:08X}",
             "correction_policy": "launch" if launch else ("native" if native else "server"),
+            "launch_guard_version": _launch_version(pe, data, launch_va) if launch_va else None,
             "message": "ServerMove-v5 correction ABI installed; gameplay verification pending",
         }
     except Exception as exc:
@@ -581,7 +600,7 @@ def apply_patch(path: Path) -> dict:
 
 def install_launch_policy(path: Path) -> dict:
     before = classify(path)
-    if before.get("correction_policy") == "launch":
+    if before.get("correction_policy") == "launch" and before.get("launch_guard_version") == 2:
         return before
     if before["status"] != "already-patched":
         raise RuntimeError("install verified v5 first: " + before["message"])
@@ -611,6 +630,19 @@ def install_launch_policy(path: Path) -> dict:
         struct.pack_into("<I", out, section["header"] + 36, 0xE0000020)
         struct.pack_into("<I", out, pe.opt + 56,
                          _align(section["rva"] + state_offset + 1024, pe.section_alignment))
+    else:
+        table = next((x for x in pe.sections if x["name"] == ".afld6"), None)
+        section = next(x for x in pe.sections if x["name"] == ".afm5")
+        state_va = (pe.image_base + table["rva"] if table else
+                    pe.image_base + section["rva"] + _align(section["raw_size"], pe.section_alignment))
+        guard = _launch_guard(launch_va, state_va)
+        raw = pe.va_to_raw(launch_va)
+        host = next(x for x in pe.sections if x["raw"] <= raw < x["raw"] + x["raw_size"])
+        if raw + len(guard) > host["raw"] + host["raw_size"]:
+            raise RuntimeError("insufficient launch guard upgrade padding")
+        out[raw:raw + len(guard)] = guard
+        if table:
+            struct.pack_into("<I", out, host["header"] + 8, len(guard))
     raw = pe.va_to_raw(CORRECTION_BRANCH)
     out[raw:raw + 8] = _launch_redirect(launch_va)
     struct.pack_into("<I", out, pe.opt + 64, 0)
@@ -697,7 +729,7 @@ def main() -> int:
         print(json.dumps(result, sort_keys=True))
     else:
         print(f"[{result['status'].upper()}] {result.get('message', '')}")
-        for key in ("path", "sha256", "servermove_va", "correction_policy", "backup"):
+        for key in ("path", "sha256", "servermove_va", "correction_policy", "launch_guard_version", "backup"):
             if result.get(key):
                 print(f"{key}: {result[key]}")
     return code

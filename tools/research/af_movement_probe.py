@@ -91,8 +91,14 @@ def inspect_patch(read):
                     and any(x["name"] == ".afm5" and x["va"] == target for x in sections)
                     and read(compact_guard_va, 4) == bytes.fromhex("85 ED 0F 85")):
                 state = "v5-launch-scoped-signatures"
+    launch_version = None
+    if state == "v5-launch-scoped-signatures":
+        launch_va = guard_va + 5 + struct.unpack_from("<i", guard, 1)[0]
+        launch_version = (2 if read(launch_va + 0x62, 12) == bytes.fromhex(
+            "8B 87 48 01 00 00 8B 4A 0C 89 42 0C") else 1)
     return {
         "patch_state": state, "signatures_only": True,
+        "launch_guard_version": launch_version,
         "servermove_entry": stub.hex(),
         "servermove_target": f"0x{target:08X}" if target is not None else None,
         "correction_branch": guard.hex(),

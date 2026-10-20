@@ -34,22 +34,34 @@ next:
  mov edx,eax
  mov DWORD PTR [edx],esi
  mov DWORD PTR [edx+4],edi
- mov DWORD PTR [edx+8],0
+ and DWORD PTR [edx+8],0
 found:
  cmp DWORD PTR [edx+4],edi
  je physics
  mov DWORD PTR [edx+4],edi
- mov DWORD PTR [edx+8],0
+ and DWORD PTR [edx+8],0
 physics:
  cmp BYTE PTR [edi+0x94],2
  je airborne
- mov DWORD PTR [edx+8],0
+ and DWORD PTR [edx+8],0
  jmp fallback
 airborne:
+ mov eax,DWORD PTR [edi+0x148]
+ mov ecx,DWORD PTR [edx+12]
+ mov DWORD PTR [edx+12],eax
  cmp BYTE PTR [esp+0x58],0
  je fallback
  test BYTE PTR [esi+0x384],2
- jne active
+ je boost
+ test eax,eax
+ jle active
+ cmp eax,DWORD PTR [edi+0x2a8]
+ jg active
+ cmp eax,ecx
+ jle active
+ and DWORD PTR [edx+8],0
+ jmp fallback
+boost:
  mov eax,DWORD PTR [edi+0x2a8]
  test eax,eax
  jle active
@@ -60,7 +72,7 @@ airborne:
  jae active
  cmp ecx,eax
  jle active
- mov DWORD PTR [edx+8],1
+ or DWORD PTR [edx+8],1
 active:
  cmp DWORD PTR [edx+8],0
  je fallback
