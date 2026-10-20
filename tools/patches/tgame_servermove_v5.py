@@ -304,7 +304,8 @@ _LAUNCH_V4_RELOCS = {
 
 
 def _launch_guard(code_va: int, state_va: int, legacy=False, version=None) -> bytes:
-    version = (1 if legacy else 4) if version is None else version
+    # v4 is retained for verification and exact rollback only: live teleport regression.
+    version = (1 if legacy else 3) if version is None else version
     templates = {1: (_LAUNCH_V1_TEMPLATE, _LAUNCH_V1_RELOCS),
                  2: (_LAUNCH_V2_TEMPLATE, _LAUNCH_V2_RELOCS),
                  3: (_LAUNCH_TEMPLATE, _LAUNCH_RELOCS),
@@ -658,7 +659,10 @@ def apply_patch(path: Path) -> dict:
 
 def install_launch_policy(path: Path) -> dict:
     before = classify(path)
-    if before.get("correction_policy") == "launch" and before.get("launch_guard_version") == 4:
+    if before.get("launch_guard_version") == 4:
+        raise RuntimeError("launch v4 causes teleporting; use --rollback-launch-v4 "
+                           "first, or --native-correction to disable the guard")
+    if before.get("correction_policy") == "launch" and before.get("launch_guard_version") == 3:
         return before
     if before["status"] != "already-patched":
         raise RuntimeError("install verified v5 first: " + before["message"])
@@ -707,13 +711,52 @@ def install_launch_policy(path: Path) -> dict:
     return _replace_policy_image(path, original, out, "launch")
 
 
-def _replace_policy_image(path, original, out, policy):
+def rollback_launch_v4(path: Path) -> dict:
+    """Revert exactly v4 guard bytes to v3, preserving the active correction policy."""
+    before = classify(path)
+    if (before.get("status") != "already-patched"
+            or before.get("launch_guard_version") != 4):
+        raise RuntimeError("verified launch guard v4 required: " +
+                           before.get("message", "no valid v4 guard"))
+    original = path.read_bytes()
+    if _sha(original) != before["sha256"]:
+        raise RuntimeError("image changed since v4 validation")
+    pe = PE32(original)
+    launch_va = _launch_sections(pe, original)
+    if launch_va is None:
+        raise RuntimeError("missing verified guard")
+    table = next((x for x in pe.sections if x["name"] == ".afld6"), None)
+    section = next(x for x in pe.sections if x["name"] == ".afm5")
+    state_va = (pe.image_base + table["rva"] if table else
+                pe.image_base + section["rva"] +
+                _align(section["raw_size"], pe.section_alignment))
+    old_guard = _launch_guard(launch_va, state_va, version=4)
+    safe_guard = _launch_guard(launch_va, state_va, version=3)
+    if len(old_guard) != 240 or len(safe_guard) != 236:
+        raise RuntimeError("unexpected v4/v3 guard size")
+    raw = pe.va_to_raw(launch_va)
+    if original[raw:raw + len(old_guard)] != old_guard:
+        raise RuntimeError("v4 guard changed after validation")
+    host = next(x for x in pe.sections
+                if x["raw"] <= raw < x["raw"] + x["raw_size"])
+    out = bytearray(original)
+    out[raw:raw + len(old_guard)] = safe_guard + bytes(len(old_guard) - len(safe_guard))
+    if table:
+        struct.pack_into("<I", out, host["header"] + 8, len(safe_guard))
+    struct.pack_into("<I", out, pe.opt + 64, 0)
+    return _replace_policy_image(path, original, out, before["correction_policy"],
+                                 expected_guard_version=3)
+
+
+def _replace_policy_image(path, original, out, policy, expected_guard_version=None):
     temporary = path.with_name(path.name + ".correction-policy.tmp")
     backup = path.with_name(path.name + ".correction-" + _sha(original)[:16] + ".bak")
     try:
         temporary.write_bytes(out)
         checked = classify(temporary)
-        if checked.get("correction_policy") != policy:
+        if (checked.get("correction_policy") != policy or
+                (expected_guard_version is not None and
+                 checked.get("launch_guard_version") != expected_guard_version)):
             raise RuntimeError("policy image failed validation: " + checked["message"])
         if backup.exists():
             if backup.read_bytes() != original:
@@ -724,7 +767,9 @@ def _replace_policy_image(path, original, out, policy):
             raise RuntimeError("input changed before replacement")
         os.replace(temporary, path)
         installed = classify(path)
-        if installed.get("correction_policy") != policy:
+        if (installed.get("correction_policy") != policy or
+                (expected_guard_version is not None and
+                 installed.get("launch_guard_version") != expected_guard_version)):
             shutil.copy2(backup, path)
             raise RuntimeError("policy validation failed; backup restored")
         installed.update(status="patched", backup=str(backup))
@@ -758,7 +803,9 @@ def main() -> int:
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--apply", action="store_true")
     actions.add_argument("--launch-correction", action="store_true",
-                         help="upgrade launch protection to guarded server-side XY preservation")
+                         help="install launch protection v3; v4 is withdrawn")
+    actions.add_argument("--rollback-launch-v4", action="store_true",
+                         help="revert verified v4 guard bytes to v3 without changing the active policy")
     actions.add_argument("--native-correction", action="store_true",
                          help="retain v5 ABI repair and restore native correction")
     actions.add_argument("--server-correction", action="store_true",
@@ -767,7 +814,9 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        if args.launch_correction:
+        if args.rollback_launch_v4:
+            result = rollback_launch_v4(args.path)
+        elif args.launch_correction:
             result = install_launch_policy(args.path)
         elif args.native_correction or args.server_correction:
             result = set_correction_policy(
