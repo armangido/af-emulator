@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -225,6 +226,16 @@ def classify(path: Path) -> dict:
         pe = PE32(data)
         if pe.image_base != IMAGE_BASE:
             raise RuntimeError(f"unexpected ImageBase 0x{pe.image_base:08X}")
+        if any(section["name"] == ".afm5" for section in pe.sections):
+            # Preserve a separately installed, fully validated v5 candidate.
+            # v4 setup must neither reject it by its old JMP target nor replace it.
+            candidate = Path(__file__).with_name("tgame_servermove_v5.py")
+            spec = importlib.util.spec_from_file_location("_af_servermove_v5", candidate)
+            if spec is None or spec.loader is None:
+                raise RuntimeError("v5 verifier is unavailable beside the v4 patcher")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module.classify(path)
         afm4 = [section for section in pe.sections if section["name"] == ".afm4"]
         stub_offset = pe.va_to_raw(SERVERMOVE_STUB)
         stub = data[stub_offset:stub_offset + 5]
