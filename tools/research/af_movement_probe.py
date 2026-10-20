@@ -275,13 +275,18 @@ def main() -> int:
                 except OSError as exc:
                     row["launch_state_read_error"] = str(exc)
             if pawn:
-                p = read(pawn, 0x2AC)
+                p = read(pawn, 0x2B8)
                 row.update(
                     pawn_vtable=f"0x{struct.unpack_from('<I', p)[0]:08X}",
                     position=struct.unpack_from("<fff", p, 0x54),
                     pawn_rotation=struct.unpack_from("<iii", p, 0x60),
                     physics=p[0x94],
                     jump_z=struct.unpack_from("<f", p, 0x2A8)[0],
+                    air_control=struct.unpack_from("<f", p, 0x2B4)[0],
+                    ground_speed=struct.unpack_from("<f", p, 0x294)[0],
+                    air_speed=struct.unpack_from("<f", p, 0x29C)[0],
+                    custom_time_dilation=struct.unpack_from("<f", p, 0x90)[0],
+                    acceleration=struct.unpack_from("<fff", p, 0x14C),
                     velocity=struct.unpack_from("<fff", p, 0x140),
                 )
                 heading = (row["controller_rotation"][1] - row["pawn_rotation"][1]) & 0xFFFF
