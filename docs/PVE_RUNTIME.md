@@ -65,3 +65,14 @@ For a recognized v3 build, the loader waits for initial LoadMap stage 7, preserv
 A successful direct launch logs `[AFDEV-DIRECT-v4] VERIFIED` and adds `startup_path: "direct-v3"`, `initial_map_verified: true` and `startup_url` to `SESSION_READY.json`. A failed identity check must not produce readiness.
 
 Local helper and branch checks passed, including environment isolation and rejection of incorrect URL/map/game identity. A live Windows run of this integration is still required before stable promotion. Validate initial map selection, Survival and Steel movement, settings, client handoff and normal teardown. Loading gameplay map dependencies remains necessary; texture-group configuration lines alone do not establish that textures were rendered.
+
+
+## AFDEV working-set trim (2026-10-20)
+
+The spawner enables `AF_DS_TRIM_WORKING_SET=1` by default. After the relay reaches `READY` (the first AFDEV UDP reply), it makes one best-effort Windows `EmptyWorkingSet` call for that allocation. Repeated READY reports do not repeat the trim; a fresh allocation gets its own attempt. Failures are nonfatal.
+
+This reduces resident physical memory by evicting cold pages. It does not free game allocations, reduce private committed memory, unload assets, or impose a memory cap. Pages can return during play, potentially causing page faults and brief stutter. Check the `DS-MEM` log and room snapshot fields for before/after working-set and private-memory measurements, attempt status, and errors.
+
+To disable before starting the emulator in PowerShell: `$env:AF_DS_TRIM_WORKING_SET = "0"`.
+
+Validation: Python syntax and bounded source checks; Windows live memory and gameplay verification remains pending.

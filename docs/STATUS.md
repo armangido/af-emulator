@@ -109,3 +109,14 @@ The v143b server, lazy DS spawner, v48 AFDEV loader and v9 multi-peer latch brid
 The `afdev-direct-startup-v4` branch integrates the native DirectMap v3 server build with the v48 loader. It supplies the room URL through a private child environment, verifies the initial native URL/world/game class and skips the second `OPEN`. Older server builds retain the existing launch path. No game binaries or assets are included.
 
 Local syntax and focused capability, environment-isolation, direct/legacy branch and readiness-rejection checks passed. Windows gameplay validation is pending; this is not promoted to the stable v143b baseline. Next: launch a room using the locally installed v3 `TGame_AFDEV.exe`, confirm the `[AFDEV-DIRECT-v4] VERIFIED` marker and `initial_map_verified` readiness field, then validate gameplay and teardown.
+
+
+## AFDEV working-set trim (2026-10-20)
+
+The spawner enables `AF_DS_TRIM_WORKING_SET=1` by default. After the relay reaches `READY` (the first AFDEV UDP reply), it makes one best-effort Windows `EmptyWorkingSet` call for that allocation. Repeated READY reports do not repeat the trim; a fresh allocation gets its own attempt. Failures are nonfatal.
+
+This reduces resident physical memory by evicting cold pages. It does not free game allocations, reduce private committed memory, unload assets, or impose a memory cap. Pages can return during play, potentially causing page faults and brief stutter. Check the `DS-MEM` log and room snapshot fields for before/after working-set and private-memory measurements, attempt status, and errors.
+
+To disable before starting the emulator in PowerShell: `$env:AF_DS_TRIM_WORKING_SET = "0"`.
+
+Validation: Python syntax and bounded source checks; Windows live memory and gameplay verification remains pending.

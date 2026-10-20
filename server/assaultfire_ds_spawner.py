@@ -362,6 +362,7 @@ class SpawnerConfig:
     first_reply_retry: float = 1.25
     first_reply_max_retries: int = 3
     first_reply_timeout: float = 8.0
+    trim_working_set: bool = True
     runtime_dir: Path = field(default_factory=lambda: Path(tempfile.mkdtemp(prefix="assaultfire-ds-")))
     diagnostics_db_path: Optional[Path] = None
     runtime_is_temporary: bool = False
@@ -416,6 +417,7 @@ class SpawnerConfig:
             first_reply_retry=max(0.25, float(os.environ.get("AF_DS_FIRST_REPLY_RETRY", "1.25"))),
             first_reply_max_retries=max(1, int(os.environ.get("AF_DS_FIRST_REPLY_MAX_RETRIES", "3"))),
             first_reply_timeout=max(1.0, float(os.environ.get("AF_DS_FIRST_REPLY_TIMEOUT", "8.0"))),
+            trim_working_set=env_bool("AF_DS_TRIM_WORKING_SET", True),
             runtime_dir=Path(os.environ["AF_DS_RUNTIME_DIR"]).resolve() if os.environ.get("AF_DS_RUNTIME_DIR") else Path(tempfile.mkdtemp(prefix="assaultfire-ds-")),
             diagnostics_db_path=Path(os.environ.get("AF_ACCOUNT_DB", str(here / "assaultfire_accounts.sqlite3"))).resolve(),
             runtime_is_temporary=not bool(os.environ.get("AF_DS_RUNTIME_DIR")),
@@ -459,6 +461,12 @@ class DSAllocation:
     replay_attempts: int = 0
     peer_count: int = 0
     live_peer_count: int = 0
+    working_set_trim_attempted: bool = False
+    working_set_trimmed: bool = False
+    working_set_before_mb: Optional[float] = None
+    working_set_after_mb: Optional[float] = None
+    private_mb_at_trim: Optional[float] = None
+    working_set_trim_error: Optional[str] = None
     room_players: set[int] = field(default_factory=set)
     match_players: set[int] = field(default_factory=set)
     round_generation: int = 0
@@ -1108,6 +1116,135 @@ class DedicatedServerSpawner:
     def prewarm(self, room_id: int) -> None:
         self.arm_lobby(room_id)
 
+    def _trim_afdev_working_set(self, allocation: DSAllocation) -> bool:
+        """Trim cold AFDEV pages once after the relay is live.
+
+        This is deliberately best-effort and non-fatal. EmptyWorkingSet lowers
+        the resident working set only; it does not reduce AFDEV private commit.
+        """
+        if not self.config.trim_working_set:
+            return False
+        with self._lock:
+            if (
+                self._allocations.get(allocation.room_id) is not allocation
+                or allocation.state != "READY"
+                or allocation.working_set_trim_attempted
+                or self._shutdown
+            ):
+                return False
+            allocation.working_set_trim_attempted = True
+            pid = int(allocation.afdev_pid or 0)
+            self._write_snapshot_locked()
+        if os.name != "nt":
+            error = "working-set trim is Windows-only"
+            with self._lock:
+                allocation.working_set_trim_error = error
+                self._write_snapshot_locked()
+            self._log(f"room={allocation.room_id} AFDEV working-set trim skipped: {error}")
+            return False
+        if pid <= 0:
+            error = "AFDEV PID unavailable at READY"
+            with self._lock:
+                allocation.working_set_trim_error = error
+                self._write_snapshot_locked()
+            self._log(f"room={allocation.room_id} AFDEV working-set trim skipped: {error}")
+            return False
+
+        handle = None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            PROCESS_SET_QUOTA = 0x0100
+            PROCESS_VM_READ = 0x0010
+            PROCESS_QUERY_INFORMATION = 0x0400
+
+            class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                    ("PrivateUsage", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            psapi.GetProcessMemoryInfo.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX),
+                wintypes.DWORD,
+            ]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            psapi.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+            psapi.EmptyWorkingSet.restype = wintypes.BOOL
+
+            access = PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
+            handle = kernel32.OpenProcess(access, False, pid)
+            if not handle:
+                raise OSError(ctypes.get_last_error(), f"OpenProcess({pid}) failed")
+
+            def memory_info():
+                counters = PROCESS_MEMORY_COUNTERS_EX()
+                counters.cb = ctypes.sizeof(counters)
+                if not psapi.GetProcessMemoryInfo(
+                    handle, ctypes.byref(counters), counters.cb
+                ):
+                    raise OSError(ctypes.get_last_error(), "GetProcessMemoryInfo failed")
+                mib = 1024.0 * 1024.0
+                return (
+                    counters.WorkingSetSize / mib,
+                    counters.PrivateUsage / mib,
+                )
+
+            before_ws, before_private = memory_info()
+            if not psapi.EmptyWorkingSet(handle):
+                raise OSError(ctypes.get_last_error(), "EmptyWorkingSet failed")
+            after_ws, after_private = memory_info()
+
+            with self._lock:
+                allocation.working_set_trimmed = True
+                allocation.working_set_before_mb = round(before_ws, 2)
+                allocation.working_set_after_mb = round(after_ws, 2)
+                allocation.private_mb_at_trim = round(after_private, 2)
+                allocation.working_set_trim_error = None
+                self._write_snapshot_locked()
+
+            self._emit(
+                "DS-MEM",
+                f"room={allocation.room_id} pid={pid} one-shot working-set trim SUCCESS "
+                f"working={before_ws:.2f}MB -> {after_ws:.2f}MB "
+                f"private={before_private:.2f}MB -> {after_private:.2f}MB",
+            )
+            return True
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            with self._lock:
+                allocation.working_set_trim_error = error
+                self._write_snapshot_locked()
+            self._emit(
+                "DS-MEM",
+                f"room={allocation.room_id} pid={pid} working-set trim NONFATAL failure: {error}",
+            )
+            return False
+        finally:
+            if handle:
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    pass
+
     def _monitor_bridge(self, allocation: DSAllocation) -> None:
         paths = self._instance_paths(allocation)
         last_state = None
@@ -1172,6 +1309,10 @@ class DedicatedServerSpawner:
                         allocation.state = "FAILED"
                         allocation.last_error = str(payload.get("error") or "bridge lazy AFDEV startup failed")
                     self._write_snapshot_locked()
+
+                if state == "READY" and self.config.trim_working_set:
+                    # Claim once under the lock; perform the OS call outside it.
+                    self._trim_afdev_working_set(allocation)
 
                 if state != last_state:
                     if state == "SPAWNING":
@@ -1583,6 +1724,12 @@ class DedicatedServerSpawner:
             "replay_attempts": a.replay_attempts,
             "peer_count": a.peer_count,
             "live_peer_count": a.live_peer_count,
+            "working_set_trim_attempted": a.working_set_trim_attempted,
+            "working_set_trimmed": a.working_set_trimmed,
+            "working_set_before_mb": a.working_set_before_mb,
+            "working_set_after_mb": a.working_set_after_mb,
+            "private_mb_at_trim": a.private_mb_at_trim,
+            "working_set_trim_error": a.working_set_trim_error,
             "room_players": sorted(a.room_players),
             "match_players": sorted(a.match_players),
             "round_generation": a.round_generation,
@@ -1596,7 +1743,13 @@ class DedicatedServerSpawner:
                 version = json.dumps({key: room.get(key) for key in (
                     'owner_id','owner_nickname','state','mode_id','map_id',
                     'map_name','game_class','round_generation','last_error',
-                    'room_players','match_players')}, sort_keys=True)
+                    'room_players','match_players',
+                    'working_set_trim_attempted',
+                    'working_set_trimmed',
+                    'working_set_before_mb',
+                    'working_set_after_mb',
+                    'private_mb_at_trim',
+                    'working_set_trim_error')}, sort_keys=True)
                 if self._diagnostic_snapshots.get(key) == version:
                     continue
                 self._diagnostics.snapshot(self._diagnostic_session(allocation),
