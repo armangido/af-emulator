@@ -135,3 +135,16 @@ Review scope: current 639-byte ServerMove-v4 template, relocation builder, loade
 - Evidence: bounded Python checks passed for all six call targets and three scale reads at body VAs 0x025BE000, 0x02600000 and 0x027AB000; original-layout SHA256 remains da3cabb501ac8d4eb937aba3759864e029c63af97d2a5964b26e72685c9429c4. No new Windows gameplay run was performed.
 
 Next: verify a relocated local AFDEV image on Windows, recover original rotation/pitch behavior, and strengthen live validation without changing standalone loader packaging. Do not describe this audit as proof of complete stock equivalence.
+
+
+### Follow-up: reported launch/automatic-mech failures and reference comparison
+
+User reproduction: in a beach-like Bio/Mutation map, a pad sometimes boosts the player upward and then pulls them down. Separately, purchasing an automatically moving mech while facing backward leaves the player/mech with the wrong orientation and can lead to falling off the map; no W input is required. The precise map and whether body heading, camera heading or attachment is incorrect remain unverified. Do not treat this as reversed keyboard input.
+
+Static PH wrapper observation: client view is applied through SetRotation, then the pawn FaceRotation event is dispatched before MoveAutonomous. This is a candidate interaction with scripted vehicle heading, not a confirmed cause. The previously inspected CheckSpeedHack rejection branch can clear pawn velocity, and stock correction compares server/client position; neither branch has been observed during the failed jump.
+
+The existing PH dump contains script-bearing PVEGame.PVEMecha.AttachDriver (290 script bytes), DriverEnter (102), PossessedBy (118) and FaceRotation (229). Recover their class/state behavior before introducing a vehicle-specific bypass.
+
+Compared the supplied Reconstructed-TGames Version 2.0.6.3.3 reference offline: SHA256 8490575c286f023b701fb798b15e26dc2b047ef3b73843d7118293d1c57fec0b. The native registration table identifies execServerMove at 0x0096DEA0. Multiple virtual tables have the adjacent targets ServerMove=0x016B5D40, correction=0x00912620, MoveAutonomous=0x009124B0. The ServerMove target begins C2 44 00 (ret 0x44), so it too is stripped and has a different argument layout from PH ret 0x28. It cannot supply the missing original PH wrapper. No reference executable or driver was run or modified.
+
+Next: decode the relevant PH mech possession/rotation script and trace failed-pad velocity/correction ordering in the affected session. Neither reported gameplay defect is fixed by the relocation repair alone.
