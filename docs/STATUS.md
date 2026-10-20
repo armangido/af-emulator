@@ -148,3 +148,12 @@ The existing PH dump contains script-bearing PVEGame.PVEMecha.AttachDriver (290 
 Compared the supplied Reconstructed-TGames Version 2.0.6.3.3 reference offline: SHA256 8490575c286f023b701fb798b15e26dc2b047ef3b73843d7118293d1c57fec0b. The native registration table identifies execServerMove at 0x0096DEA0. Multiple virtual tables have the adjacent targets ServerMove=0x016B5D40, correction=0x00912620, MoveAutonomous=0x009124B0. The ServerMove target begins C2 44 00 (ret 0x44), so it too is stripped and has a different argument layout from PH ret 0x28. It cannot supply the missing original PH wrapper. No reference executable or driver was run or modified.
 
 Next: decode the relevant PH mech possession/rotation script and trace failed-pad velocity/correction ordering in the affected session. Neither reported gameplay defect is fixed by the relocation repair alone.
+
+
+### Additional reference: October 2026 v1.0.1.154 directory
+
+Offline-inspected the exact TGame.exe blob a75adb36c1f8b5da363438090d8ae2c113442985 from Reconstructed-TGames/Version 1.0.1.154 Latest Build October 2026. Size 80,498,688 bytes; SHA256 a586f6cf1b4ccc50abb773a258056daba75cae662eda81ef93b5c8b6ff80dff0. Machine AMD64, PE32+, image base 0x140000000. No game code or drivers were executed.
+
+Registration maps APlayerControllerexecServerMove to 0x14079A2A0. Disassembly proves its virtual dispatch uses slot +0x9A8. APlayerControllerexecMoveAutonomous at 0x14079A6D0 uses +0x9B8. Thirty read-only table references to the generic MoveAutonomous implementation 0x14073C5D0 have the ServerMove slot two pointers earlier pointing to 0x140112E90. That target begins C2 00 00 followed by CC padding: an immediate ret 0, not a full movement wrapper. Adjacent correction implementation is 0x14073C790 in the generic table family; some tables use other correction overrides.
+
+Conclusion scoped to the traced shared native path in this exact TGame.exe: still stripped, so it cannot supply the original PH ServerMove body. This does not inspect every possible alternate movement implementation, the separate TGame_NZQQ_SERVER.exe blob, or the protected executable in that directory. x64 calling conventions and layout differ from PH x86; do not transplant raw code or offsets.
