@@ -5822,6 +5822,128 @@ def apply_pve_game_settings(hproc, hthread, authority, mode_id, map_id, sub_mode
         "room_flags": room_flags,
     }
 
+# Direct-startup integration v4: the native v3 EXE consumes a per-child URL.
+# Older AFDEV builds retain the existing delayed-OPEN path.
+DIRECT_V3_HOOK_VA = 0x009BDD53
+DIRECT_V3_STUB = bytes.fromhex("9c6089e581ec2002000083e4f00fae042464a13400000089842400020000fc6880045c02ff1510629f0185c0745968c0045c0250ff150c629f0185c0744968001000006800105c026800045c02ffd085c074343d00100000732d8dbd60030000be00105c028d4801f366a58d8560030000506800055c02ff3520d4f901e8ee93f0fd83c40ceb136800065c02ff3520d4f901e8d993f0fd83c4088b84240002000064a3340000000fae0c2489ec619d6a018d842440030000e99fdc3ffe")
+DIRECT_V3_URL_CAPACITY = 4096
+
+
+def direct_v3_capability(exe_path):
+    """Recognize our exact URL-override stub without whole-file hash gating."""
+    data = Path(exe_path).read_bytes()
+    try:
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[:2] != b"MZ" or data[pe:pe + 4] != b"PE\0\0":
+            return None
+        machine, count = struct.unpack_from("<HH", data, pe + 4)
+        optional_size = struct.unpack_from("<H", data, pe + 20)[0]
+        optional = pe + 24
+        if machine != 0x14C or struct.unpack_from("<H", data, optional)[0] != 0x10B:
+            return None
+        image_base = struct.unpack_from("<I", data, optional + 28)[0]
+        if image_base != 0x00400000:
+            return None
+        sections = []
+        for index in range(count):
+            header = optional + optional_size + index * 40
+            name = data[header:header + 8].rstrip(b"\0")
+            virtual_size, rva, raw_size, raw = struct.unpack_from("<IIII", data, header + 8)
+            sections.append((name, rva, virtual_size, raw, raw_size))
+
+        def at(va, length):
+            rva = va - image_base
+            for _, section_rva, _, raw, raw_size in sections:
+                delta = rva - section_rva
+                if 0 <= delta and delta + length <= raw_size:
+                    result = data[raw + delta:raw + delta + length]
+                    if len(result) == length:
+                        return result
+            raise ValueError("Unmapped direct-startup signature")
+
+        url_sections = [item for item in sections if item[0] == b".afurl"]
+        if not url_sections:
+            return None
+        hook = at(DIRECT_V3_HOOK_VA, 9)
+        if hook[0] != 0xE9 or hook[5:] != b"\x90" * 4:
+            raise ValueError("v3 .afurl exists but its entry hook differs")
+        target = DIRECT_V3_HOOK_VA + 5 + struct.unpack_from("<i", hook, 1)[0]
+        _, section_rva, virtual_size, raw, raw_size = url_sections[0]
+        if target != image_base + section_rva or virtual_size < 0x3000 or raw_size < 0x3000:
+            raise ValueError("v3 .afurl layout differs")
+        if at(target, len(DIRECT_V3_STUB)) != DIRECT_V3_STUB:
+            raise ValueError("v3 URL-override code differs")
+        expected_name = "AFDEV_STARTUP_URL\0".encode("utf-16le")
+        if at(target + 0x400, len(expected_name)) != expected_name:
+            raise ValueError("v3 URL environment name differs")
+        return {"stub": target, "url_buffer": target + 0x1000}
+    except (IndexError, struct.error) as exc:
+        raise ValueError("Malformed AFDEV PE while inspecting direct startup") from exc
+
+
+def direct_startup_url(map_name, game_class, max_players):
+    """Use exactly the room-selected map/game and existing player clamp."""
+    for label, value in (("map", map_name), ("game class", game_class)):
+        if not value or any(ch in value for ch in "?\r\n\0"):
+            raise ValueError(f"Invalid direct-startup {label}")
+    target = f"{map_name}?game={game_class}?listen?MaxPlayers={max(2, int(max_players))}"
+    if len(target.encode("utf-16le")) // 2 >= DIRECT_V3_URL_CAPACITY:
+        raise ValueError("Room startup URL exceeds v3 capacity")
+    return target
+
+
+def direct_child_environment(parent, startup_url):
+    """No global env mutation: each room receives only its own startup URL."""
+    child = {key: value for key, value in parent.items()
+             if key.upper() != "AFDEV_STARTUP_URL"}
+    if startup_url is not None:
+        child["AFDEV_STARTUP_URL"] = startup_url
+    for key, value in child.items():
+        if not key or "\0" in key or "\0" in value:
+            raise ValueError("Invalid child environment entry")
+    return "\0".join(f"{key}={value}" for key, value in
+                      sorted(child.items(), key=lambda item: item[0].upper())) + "\0\0"
+
+
+def verify_direct_startup_world(hproc, hthread, gworld, authority,
+                                capability, startup_url, map_name, game_class):
+    """Require native URL consumption, map package and exact GameInfo identity."""
+    expected_url = (startup_url + "\0").encode("utf-16le")
+    if read_remote(hproc, capability["url_buffer"], len(expected_url)) != expected_url:
+        raise RuntimeError("v3 did not consume this room's startup URL; refusing SESSION_READY")
+    expected_map = _pve_construct_fname(hproc, hthread, map_name)
+    root = int(gworld or 0)
+    seen = set()
+    for _ in range(32):
+        if not root or root in seen:
+            raise RuntimeError("Invalid GWorld package outer chain during direct startup")
+        seen.add(root)
+        outer = read_u32(hproc, root + 0x28)
+        if not outer:
+            break
+        root = outer
+    else:
+        raise RuntimeError("GWorld package outer chain exceeds direct-startup bound")
+    actual_map = struct.unpack("<II", read_remote(hproc, root + 0x2C, 8))
+    if actual_map != expected_map:
+        raise RuntimeError(f"Direct-startup world is not room map {map_name!r}: "
+                           f"FName={actual_map!r}, expected={expected_map!r}")
+    game_info = int(authority.get("game_info") or 0)
+    if not game_info:
+        raise RuntimeError("Direct-startup world has no authoritative GameInfo")
+    package_name, class_name = game_class.rsplit(".", 1)
+    expected_class = _pve_construct_fname(hproc, hthread, class_name)
+    expected_package = _pve_construct_fname(hproc, hthread, package_name)
+    cls = read_u32(hproc, game_info + 0x34)
+    actual_class = struct.unpack("<II", read_remote(hproc, cls + 0x2C, 8))
+    package = read_u32(hproc, cls + 0x28)
+    actual_package = struct.unpack("<II", read_remote(hproc, package + 0x2C, 8))
+    if actual_class != expected_class or actual_package != expected_package:
+        raise RuntimeError(f"Direct-startup GameInfo does not match {game_class!r}")
+    print(f"[AFDEV-DIRECT-v4] VERIFIED initial map={map_name!r} "
+          f"game={game_class!r}; native URL consumed; second OPEN skipped.")
+
+
 def main():
     if os.name != "nt":
         raise SystemExit("Windows only.")
@@ -6036,6 +6158,21 @@ def main():
 
     cmdline = subprocess.list2cmdline(cmd)
 
+    direct_capability = direct_v3_capability(exe)
+    game_class = args.game.strip()
+    max_players = max(2, int(args.max_players))
+    startup_url = (direct_startup_url(map_name, game_class, max_players)
+                   if direct_capability else None)
+    child_environment = ctypes.create_unicode_buffer(
+        direct_child_environment(os.environ, startup_url)
+    )
+    direct_world_verified = False
+    if direct_capability:
+        print(f"[AFDEV-DIRECT-v4] Per-child initial URL: {startup_url}")
+        print("[AFDEV-DIRECT-v4] Initial map load owns startup; delayed OPEN is disabled.")
+    else:
+        print("[AFDEV-DIRECT-v4] No native v3 capability; retaining legacy OPEN startup.")
+
     print(
         "[AFDEV-v32] TRUE DS-MODE diagnostic build: GIsClient=0 / GIsServer=1"
     )
@@ -6062,7 +6199,7 @@ def main():
         False,
         CREATE_SUSPENDED |
         CREATE_UNICODE_ENVIRONMENT,
-        None,
+        ctypes.cast(child_environment, ctypes.c_void_p),
         str(game_dir),
         ctypes.byref(si),
         ctypes.byref(pi),
@@ -6331,6 +6468,15 @@ def main():
             f"GLog=0x{log_ptr:08X}"
         )
 
+        initial_loadmap_stage = None
+        if direct_capability:
+            initial_loadmap_stage = monitor_loadmap_stage(
+                pi.hProcess, stage_marker_ptr,
+                seconds=max(5, int(args.engine_timeout)),
+            )
+            if initial_loadmap_stage < 7:
+                raise RuntimeError("Direct initial map did not finish LoadMap stage 7; no SESSION_READY")
+
         v40_gworld_state, v40_gworld_thread = (
             start_gworld_transition_watcher_v40(
                 pi.hProcess,
@@ -6377,7 +6523,7 @@ def main():
                 f"server={v28_server} editor={v28_editor}"
             )
 
-        if args.delay > 0:
+        if args.delay > 0 and not direct_capability:
             print(
                 f"[AFDEV] Waiting {args.delay:.1f}s "
                 "for frontend/render initialization..."
@@ -6430,40 +6576,44 @@ def main():
             )
         )
 
-        # v41: discard ALL frontend-startup trace state immediately before
-        # issuing OPEN.  This is the critical difference from v39/v40.
-        reset_post_open_trace_v41(
-            pi.hProcess,
-            stage_marker_ptr,
-            v40_spawn_state,
-            v41_setgameinfo_state,
-        )
+        if direct_capability:
+            highest_stage = initial_loadmap_stage
+            print("[AFDEV-DIRECT-v4] Keeping initial LoadMap evidence; no reset or second OPEN.")
+        else:
+            # v41: discard ALL frontend-startup trace state immediately before
+            # issuing OPEN.  This is the critical difference from v39/v40.
+            reset_post_open_trace_v41(
+                pi.hProcess,
+                stage_marker_ptr,
+                v40_spawn_state,
+                v41_setgameinfo_state,
+            )
 
-        result = inject_exec_on_game_thread(
-            pi.hProcess,
-            pi.hThread,
-            engine_ptr,
-            log_ptr,
-            command,
-        )
+            result = inject_exec_on_game_thread(
+                pi.hProcess,
+                pi.hThread,
+                engine_ptr,
+                log_ptr,
+                command,
+            )
 
-        print()
-        print(
-            "[AFDEV] Game-thread UTGameEngine::Exec completed."
-        )
-        print(
-            f"[AFDEV] Command: {command}"
-        )
-        print(
-            f"[AFDEV] Exec return: {result}"
-        )
-        print()
+            print()
+            print(
+                "[AFDEV] Game-thread UTGameEngine::Exec completed."
+            )
+            print(
+                f"[AFDEV] Command: {command}"
+            )
+            print(
+                f"[AFDEV] Exec return: {result}"
+            )
+            print()
 
-        highest_stage = monitor_loadmap_stage(
-            pi.hProcess,
-            stage_marker_ptr,
-            seconds=30,
-        )
+            highest_stage = monitor_loadmap_stage(
+                pi.hProcess,
+                stage_marker_ptr,
+                seconds=30,
+            )
 
         if highest_stage < 7:
             print(
@@ -6580,6 +6730,12 @@ def main():
                     pi.hThread,
                     final_gworld,
                 )
+                if direct_capability:
+                    verify_direct_startup_world(
+                        pi.hProcess, pi.hThread, final_gworld, authority,
+                        direct_capability, startup_url, map_name, game_class,
+                    )
+                    direct_world_verified = True
                 print(
                     "[AFDEV-v41] Skipping AFDEV local-player and loading-UI "
                     "logic because GIsClient=0."
@@ -6774,6 +6930,9 @@ def main():
                         "advanced_hero": bool(pve_settings_state["advanced_hero"]),
                         "gworld": int(final_gworld or 0),
                         "loadmap_stage": int(highest_stage),
+                        "startup_path": "direct-v3" if direct_capability else "legacy-open",
+                        "initial_map_verified": bool(direct_world_verified),
+                        "startup_url": startup_url,
                         "native_movement": bool(servermove_v4_state),
                         "servermove_v4": bool(servermove_v4_state),
                         "zero_dskey": bool(zero_dskey_state.get("verified")),
@@ -7006,3 +7165,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
