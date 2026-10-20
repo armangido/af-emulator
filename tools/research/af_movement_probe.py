@@ -97,7 +97,10 @@ def inspect_patch(read):
         launch_va = guard_va + 5 + struct.unpack_from("<i", guard, 1)[0]
         launch_state_table = struct.unpack("<I", read(launch_va + 0x14, 4))[0]
         if read(launch_va + 0xC4, 10) == bytes.fromhex("F3 0F 10 5C 24 1C F3 0F 59 DB"):
-            launch_version = 3
+            # V4 retains V3's vertical-error scalar math but routes its small
+            # error branch directly to ACK, preserving server-simulated XY.
+            launch_version = (4 if read(launch_va + 0xD5, 2) ==
+                              bytes.fromhex("0F 86") else 3)
         else:
             launch_version = (2 if read(launch_va + 0x62, 12) == bytes.fromhex(
                 "8B 87 48 01 00 00 8B 4A 0C 89 42 0C") else 1)
