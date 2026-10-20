@@ -262,11 +262,53 @@ _LAUNCH_RELOCS = {0x04: 0x008F27EB, 0xD8: 0x008F27EB,
                   0xE3: 0x008F295B, 0xE8: 0x008F27EB}
 
 
+def _launch_v4_template() -> bytes:
+    """Keep authoritative XY during protected flight without forcing XY fixes.
+
+    Revision 3 takes native client-location adoption when vertical error is
+    small, creating periodic XY snapback during the captured trampoline flight.
+    Choose native good-move ACK instead; retain native server adjustment for
+    large vertical errors. Other flight states and native forced fixes are
+    unchanged. The four added bytes exactly fill compact .afm5 code padding.
+    """
+    out = bytearray(_LAUNCH_TEMPLATE)
+    if len(out) != 236 or out[0xD5:0xD7] != b"\x76\x08":
+        raise RuntimeError("unexpected launch-v3 anchor")
+    branches = {
+        0x0C: (4, 0xDF),  # no pawn -> native tail
+        0x38: (4, 0xDC),  # state table full -> fallback
+        0x61: (1, 0xDC),  # non-falling -> fallback
+        0x74: (1, 0xDC),  # no simulation -> fallback
+        0x93: (1, 0xDC),  # ordinary re-jump -> fallback
+        0xC0: (1, 0xDC),  # no protected flight -> fallback
+    }
+    for at, (width, expected_target) in branches.items():
+        disp = int.from_bytes(out[at:at + width], "little", signed=True)
+        if at + width + disp != expected_target:
+            raise RuntimeError(f"launch-v3 branch +0x{at:X} target mismatch")
+        out[at:at + width] = (disp + 4).to_bytes(width, "little", signed=True)
+    out[0xD5:0xD7] = b"\x0F\x86\xFC\xFF\xFF\xFF"
+    if len(out) != 240 or out[0xD5:0xD7] != b"\x0F\x86":
+        raise RuntimeError("launch-v4 guard does not fit compact code slot")
+    return bytes(out)
+
+
+_LAUNCH_V4_TEMPLATE = _launch_v4_template()
+_LAUNCH_V4_RELOCS = {
+    0x04: 0x008F27EB,  # native forced adjustment
+    0xD7: 0x008F2AF2,  # small vertical error: ACK without adopting client XY
+    0xDC: 0x008F27EB,  # large vertical error: native server adjustment
+    0xE7: 0x008F295B,  # unchanged no-simulation path
+    0xEC: 0x008F27EB,  # unchanged native forced adjustment
+}
+
+
 def _launch_guard(code_va: int, state_va: int, legacy=False, version=None) -> bytes:
-    version = (1 if legacy else 3) if version is None else version
+    version = (1 if legacy else 4) if version is None else version
     templates = {1: (_LAUNCH_V1_TEMPLATE, _LAUNCH_V1_RELOCS),
                  2: (_LAUNCH_V2_TEMPLATE, _LAUNCH_V2_RELOCS),
-                 3: (_LAUNCH_TEMPLATE, _LAUNCH_RELOCS)}
+                 3: (_LAUNCH_TEMPLATE, _LAUNCH_RELOCS),
+                 4: (_LAUNCH_V4_TEMPLATE, _LAUNCH_V4_RELOCS)}
     template, relocations = templates[version]
     code = bytearray(template)
     marker = struct.pack("<I", 0x11223344)
@@ -290,7 +332,7 @@ def _launch_sections(pe, data):
         offset = _align(len(_bridge_for(base_va)), 16)
         state_offset = _align(section["raw_size"], pe.section_alignment)
         guard = _launch_guard(base_va + offset, base_va + state_offset)
-        for version in (3, 2, 1):
+        for version in (4, 3, 2, 1):
             guard = _launch_guard(base_va + offset, base_va + state_offset, version=version)
             if data[section["raw"] + offset:section["raw"] + offset + len(guard)] == guard:
                 break
@@ -306,7 +348,7 @@ def _launch_sections(pe, data):
     code, state = code[0], state[0]
     va, state_va = pe.image_base + code["rva"], pe.image_base + state["rva"]
     expected = _launch_guard(va, state_va)
-    for version in (3, 2, 1):
+    for version in (4, 3, 2, 1):
         expected = _launch_guard(va, state_va, version=version)
         if data[code["raw"]:code["raw"] + len(expected)] == expected:
             break
@@ -325,7 +367,7 @@ def _launch_version(pe, data, va):
     state_va = (pe.image_base + table["rva"] if table else
                 pe.image_base + section["rva"] + _align(section["raw_size"], pe.section_alignment))
     raw = pe.va_to_raw(va)
-    for version in (3, 2, 1):
+    for version in (4, 3, 2, 1):
         expected = _launch_guard(va, state_va, version=version)
         if data[raw:raw + len(expected)] == expected:
             return version
@@ -616,7 +658,7 @@ def apply_patch(path: Path) -> dict:
 
 def install_launch_policy(path: Path) -> dict:
     before = classify(path)
-    if before.get("correction_policy") == "launch" and before.get("launch_guard_version") == 3:
+    if before.get("correction_policy") == "launch" and before.get("launch_guard_version") == 4:
         return before
     if before["status"] != "already-patched":
         raise RuntimeError("install verified v5 first: " + before["message"])
@@ -716,7 +758,7 @@ def main() -> int:
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--apply", action="store_true")
     actions.add_argument("--launch-correction", action="store_true",
-                         help="experimental protection only for detected boosted flights")
+                         help="upgrade launch protection to guarded server-side XY preservation")
     actions.add_argument("--native-correction", action="store_true",
                          help="retain v5 ABI repair and restore native correction")
     actions.add_argument("--server-correction", action="store_true",
