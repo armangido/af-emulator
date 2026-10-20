@@ -1,7 +1,9 @@
 # Original launch-scoped policy guard; GNU as --32, Intel syntax.
 # Embedded by tgame_servermove_v5.py; runtime users need only Python.
 # 0x11223344 is the RW state-table VA relocation.
-# forced=0x008F27EB; good=0x008F2AF2; legacy=0x008F295B.
+# forced=0x008F27EB; legacy=0x008F295B.
+# Revision 3 checks only squared vertical error at native ESP+0x1C.
+# Horizontal discrepancies with small vertical error use native handling.
 # Preserve native EBP forced adjustments. Track 64 controller/pawn flights;
 # full table falls back to native. Grounded updates or pawn changes clear state.
 .intel_syntax noprefix
@@ -79,8 +81,10 @@ active:
  pop edx
  pop ecx
  pop eax
- comiss xmm0,DWORD PTR ds:0x1a13e84
- jbe good
+ movss xmm3,DWORD PTR [esp+0x1c]
+ mulss xmm3,xmm3
+ comiss xmm3,DWORD PTR ds:0x1a13e84
+ jbe native
  jmp forced
 fallback:
  pop edx

@@ -253,18 +253,27 @@ _LAUNCH_V1_TEMPLATE = bytes.fromhex("85ed0f85fcffffff85ff0f84b3000000505152ba443
 _LAUNCH_V1_RELOCS = {0x04: 0x008F27EB, 0xB7: 0x008F2AF2,
                   0xBC: 0x008F27EB, 0xC7: 0x008F295B, 0xCC: 0x008F27EB}
 
-_LAUNCH_TEMPLATE = bytes.fromhex("85ed0f85fcffffff85ff0f84c9000000505152ba44332211b94000000031c039327424837a0800750685c0750289d083c210e2eb85c00f849a00000089c28932897a0483620800397a047407897a048362080080bf9400000002740683620800eb748b87480100008b4a0c89420c807c2458007461f6868403000002741685c07e393b87a80200007f3139c87e2d83620800eb428b87a802000085c07e1d3d0000807f73168b8f4801000081f90000807f730839c17e04834a0801837a080074155a59580f2f05843ea1010f86fcffffffe9fcffffff5a595885ed0f84fcffffffe9fcffffff")
-_LAUNCH_RELOCS = {0x04: 0x008F27EB, 0xCD: 0x008F2AF2,
+_LAUNCH_V2_TEMPLATE = bytes.fromhex("85ed0f85fcffffff85ff0f84c9000000505152ba44332211b94000000031c039327424837a0800750685c0750289d083c210e2eb85c00f849a00000089c28932897a0483620800397a047407897a048362080080bf9400000002740683620800eb748b87480100008b4a0c89420c807c2458007461f6868403000002741685c07e393b87a80200007f3139c87e2d83620800eb428b87a802000085c07e1d3d0000807f73168b8f4801000081f90000807f730839c17e04834a0801837a080074155a59580f2f05843ea1010f86fcffffffe9fcffffff5a595885ed0f84fcffffffe9fcffffff")
+_LAUNCH_V2_RELOCS = {0x04: 0x008F27EB, 0xCD: 0x008F2AF2,
                   0xD2: 0x008F27EB, 0xDD: 0x008F295B, 0xE2: 0x008F27EB}
 
+_LAUNCH_TEMPLATE = bytes.fromhex("85ed0f85fcffffff85ff0f84cf000000505152ba44332211b94000000031c039327424837a0800750685c0750289d083c210e2eb85c00f84a000000089c28932897a0483620800397a047407897a048362080080bf9400000002740683620800eb7a8b87480100008b4a0c89420c807c2458007467f6868403000002741685c07e393b87a80200007f3139c87e2d83620800eb488b87a802000085c07e1d3d0000807f73168b8f4801000081f90000807f730839c17e04834a0801837a0800741b5a5958f30f105c241cf30f59db0f2f1d843ea1017608e9fcffffff5a595885ed0f84fcffffffe9fcffffff")
+_LAUNCH_RELOCS = {0x04: 0x008F27EB, 0xD8: 0x008F27EB,
+                  0xE3: 0x008F295B, 0xE8: 0x008F27EB}
 
-def _launch_guard(code_va: int, state_va: int, legacy=False) -> bytes:
-    code = bytearray(_LAUNCH_V1_TEMPLATE if legacy else _LAUNCH_TEMPLATE)
+
+def _launch_guard(code_va: int, state_va: int, legacy=False, version=None) -> bytes:
+    version = (1 if legacy else 3) if version is None else version
+    templates = {1: (_LAUNCH_V1_TEMPLATE, _LAUNCH_V1_RELOCS),
+                 2: (_LAUNCH_V2_TEMPLATE, _LAUNCH_V2_RELOCS),
+                 3: (_LAUNCH_TEMPLATE, _LAUNCH_RELOCS)}
+    template, relocations = templates[version]
+    code = bytearray(template)
     marker = struct.pack("<I", 0x11223344)
     if code.count(marker) != 1:
         raise RuntimeError("launch state relocation mismatch")
     code[code.index(marker):code.index(marker) + 4] = struct.pack("<I", state_va)
-    for offset, target in (_LAUNCH_V1_RELOCS if legacy else _LAUNCH_RELOCS).items():
+    for offset, target in relocations.items():
         struct.pack_into("<i", code, offset, target - (code_va + offset + 4))
     return bytes(code)
 
@@ -281,8 +290,10 @@ def _launch_sections(pe, data):
         offset = _align(len(_bridge_for(base_va)), 16)
         state_offset = _align(section["raw_size"], pe.section_alignment)
         guard = _launch_guard(base_va + offset, base_va + state_offset)
-        if data[section["raw"] + offset:section["raw"] + offset + len(guard)] != guard:
-            guard = _launch_guard(base_va + offset, base_va + state_offset, legacy=True)
+        for version in (3, 2, 1):
+            guard = _launch_guard(base_va + offset, base_va + state_offset, version=version)
+            if data[section["raw"] + offset:section["raw"] + offset + len(guard)] == guard:
+                break
         if (section["vsize"] != state_offset + 1024
                 or offset + len(guard) > section["raw_size"]
                 or data[section["raw"] + offset:section["raw"] + offset + len(guard)] != guard
@@ -295,8 +306,10 @@ def _launch_sections(pe, data):
     code, state = code[0], state[0]
     va, state_va = pe.image_base + code["rva"], pe.image_base + state["rva"]
     expected = _launch_guard(va, state_va)
-    if data[code["raw"]:code["raw"] + len(expected)] != expected:
-        expected = _launch_guard(va, state_va, legacy=True)
+    for version in (3, 2, 1):
+        expected = _launch_guard(va, state_va, version=version)
+        if data[code["raw"]:code["raw"] + len(expected)] == expected:
+            break
     if (code["chars"] != 0x60000020 or state["chars"] != 0xC0000040
             or code["vsize"] != len(expected) or code["raw_size"] < len(expected)
             or state["vsize"] != 1024 or state["raw_size"] < 1024
@@ -311,9 +324,12 @@ def _launch_version(pe, data, va):
     section = next(x for x in pe.sections if x["name"] == ".afm5")
     state_va = (pe.image_base + table["rva"] if table else
                 pe.image_base + section["rva"] + _align(section["raw_size"], pe.section_alignment))
-    expected = _launch_guard(va, state_va)
     raw = pe.va_to_raw(va)
-    return 2 if data[raw:raw + len(expected)] == expected else 1
+    for version in (3, 2, 1):
+        expected = _launch_guard(va, state_va, version=version)
+        if data[raw:raw + len(expected)] == expected:
+            return version
+    raise RuntimeError("unknown launch guard version")
 
 
 def _launch_redirect(va):
@@ -600,7 +616,7 @@ def apply_patch(path: Path) -> dict:
 
 def install_launch_policy(path: Path) -> dict:
     before = classify(path)
-    if before.get("correction_policy") == "launch" and before.get("launch_guard_version") == 2:
+    if before.get("correction_policy") == "launch" and before.get("launch_guard_version") == 3:
         return before
     if before["status"] != "already-patched":
         raise RuntimeError("install verified v5 first: " + before["message"])

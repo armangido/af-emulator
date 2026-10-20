@@ -96,8 +96,11 @@ def inspect_patch(read):
     if state == "v5-launch-scoped-signatures":
         launch_va = guard_va + 5 + struct.unpack_from("<i", guard, 1)[0]
         launch_state_table = struct.unpack("<I", read(launch_va + 0x14, 4))[0]
-        launch_version = (2 if read(launch_va + 0x62, 12) == bytes.fromhex(
-            "8B 87 48 01 00 00 8B 4A 0C 89 42 0C") else 1)
+        if read(launch_va + 0xC4, 10) == bytes.fromhex("F3 0F 10 5C 24 1C F3 0F 59 DB"):
+            launch_version = 3
+        else:
+            launch_version = (2 if read(launch_va + 0x62, 12) == bytes.fromhex(
+                "8B 87 48 01 00 00 8B 4A 0C 89 42 0C") else 1)
     return {
         "patch_state": state, "signatures_only": True,
         "launch_guard_version": launch_version,
@@ -254,7 +257,7 @@ def main() -> int:
                     "position": struct.unpack_from("<fff", body, 0x42C),
                     "velocity": struct.unpack_from("<fff", body, 0x438),
                     "base": f"0x{struct.unpack_from('<I', body, 0x444)[0]:08X}",
-                    "rotation": struct.unpack_from("<iii", body, 0x448),
+                    "floor": struct.unpack_from("<fff", body, 0x448),
                     "ack_good_move": bool(body[0x454]),
                 },
                 "pressed_jump": bool(struct.unpack_from("<I", body, 0x384)[0] & 2),
@@ -267,7 +270,7 @@ def main() -> int:
                     row["launch_protection"] = (
                         bool(struct.unpack_from("<I", table, record + 8)[0])
                         if record is not None else False)
-                    if record is not None and patch.get("launch_guard_version") == 2:
+                    if record is not None and patch.get("launch_guard_version") in (2, 3):
                         row["guard_previous_vz"] = struct.unpack_from("<f", table, record + 12)[0]
                 except OSError as exc:
                     row["launch_state_read_error"] = str(exc)
