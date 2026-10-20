@@ -200,3 +200,8 @@ Both capture headers report shared entry bytes e92b572101 -> 0x025BE000. Upgradi
 Updated af_movement_probe.py: --inspect-only prints the actual live executable path, section names, shared target, correction branch and known v4/v5 signature classification, then exits without a gameplay capture. --require-v5 refuses a new capture unless live v5 candidate signatures match. Capture start records now include this identity. Signature classification is explicitly partial, not full executable validation.
 
 Bounded checks passed for syntax and v4/v5/incomplete-installation classification against the original supplied PH file and a temporary v5-patched copy. No new game execution. Next: inspect the running process once (no trampoline attempt needed); resolve active patch/path, then characterize the user's reported mutant behavior (e.g. position snapping, sliding, speed or jump anomaly) before further behavioral edits.
+
+
+### Experimental movement correction policy (2026-10-20)
+
+The latest capture confirms v5 was active and lacks the earlier sampled server position drops, but mutant airborne rubber-banding is still reported. This is not a verified gameplay fix. The v5 patcher now supports `--native-correction` to retain the corrected ServerMove argument ABI while restoring the original eight-byte correction branch; `--server-correction` restores the experimental strict policy. Both modes validate the entire v5 body and native anchors, preserve exact policy backups, and are recognized by the read-only probe. `--apply` preserves an already installed policy. Offline x86 checks and policy round-trip checks pass; live mutant and trampoline behavior remain unverified. Mech purchase heading remains unresolved.

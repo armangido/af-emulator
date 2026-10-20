@@ -407,10 +407,13 @@ def classify(path: Path) -> dict:
         if data[section["raw"]:section["raw"] + len(expected)] != expected:
             raise RuntimeError(".afm5 body does not match correction-ABI candidate")
         _validate_build(pe, data, require_stock_stub=False)
-        _validate_correction(pe, data, code_va)
+        branch_raw = pe.va_to_raw(CORRECTION_BRANCH)
+        native = data[branch_raw:branch_raw + 8] == CORRECTION_ORIGINAL
+        _validate_correction(pe, data, None if native else code_va)
         return {
             "status": "already-patched", "path": str(path),
             "sha256": _sha(data), "servermove_va": f"0x{code_va:08X}",
+            "correction_policy": "native" if native else "server",
             "message": "ServerMove-v5 correction ABI installed; gameplay verification pending",
         }
     except Exception as exc:
@@ -510,15 +513,65 @@ def apply_patch(path: Path) -> dict:
         temporary.unlink(missing_ok=True)
 
 
+def set_correction_policy(path: Path, policy: str) -> dict:
+    """Toggle only the correction branch after validating the entire v5 image."""
+    before = classify(path)
+    if before["status"] != "already-patched":
+        raise RuntimeError("install verified v5 first: " + before["message"])
+    if before["correction_policy"] == policy:
+        return before
+    original = path.read_bytes()
+    if _sha(original) != before["sha256"]:
+        raise RuntimeError("input changed during validation")
+    pe = PE32(original)
+    code_va = int(before["servermove_va"], 16)
+    raw = pe.va_to_raw(CORRECTION_BRANCH)
+    out = bytearray(original)
+    out[raw:raw + 8] = (CORRECTION_ORIGINAL if policy == "native"
+                        else _correction_redirect(code_va))
+    temporary = path.with_name(path.name + ".correction-policy.tmp")
+    backup = path.with_name(path.name + ".correction-" + _sha(original)[:16] + ".bak")
+    try:
+        temporary.write_bytes(out)
+        checked = classify(temporary)
+        if checked.get("correction_policy") != policy:
+            raise RuntimeError("policy image failed validation: " + checked["message"])
+        if backup.exists():
+            if backup.read_bytes() != original:
+                raise RuntimeError("existing policy backup differs: " + str(backup))
+        else:
+            backup.write_bytes(original)
+        if path.read_bytes() != original:
+            raise RuntimeError("input changed before replacement")
+        os.replace(temporary, path)
+        installed = classify(path)
+        if installed.get("correction_policy") != policy:
+            shutil.copy2(backup, path)
+            raise RuntimeError("policy validation failed; backup restored")
+        installed.update(status="patched", backup=str(backup))
+        return installed
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("path", type=Path, help="local TGame_AFDEV.exe")
-    parser.add_argument("--apply", action="store_true")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--apply", action="store_true")
+    actions.add_argument("--native-correction", action="store_true",
+                         help="retain v5 ABI repair and restore native correction")
+    actions.add_argument("--server-correction", action="store_true",
+                         help="restore experimental v5 server correction policy")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
     try:
-        result = apply_patch(args.path) if args.apply else classify(args.path)
+        if args.native_correction or args.server_correction:
+            result = set_correction_policy(
+                args.path, "native" if args.native_correction else "server")
+        else:
+            result = apply_patch(args.path) if args.apply else classify(args.path)
         code = 0 if result["status"] != "unsupported" else 1
     except Exception as exc:
         result = {
@@ -532,7 +585,7 @@ def main() -> int:
         print(json.dumps(result, sort_keys=True))
     else:
         print(f"[{result['status'].upper()}] {result.get('message', '')}")
-        for key in ("path", "sha256", "servermove_va", "backup"):
+        for key in ("path", "sha256", "servermove_va", "correction_policy", "backup"):
             if result.get(key):
                 print(f"{key}: {result[key]}")
     return code

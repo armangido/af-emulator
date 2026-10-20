@@ -72,9 +72,10 @@ def inspect_patch(read):
             expected_call = bytes([0xE9]) + struct.pack(
                 "<i", 0x2AA - (0x245 + 5)
             ) + bytes.fromhex("90 90 90")
-            if (call_site == expected_call and guard == expected_guard
+            if (call_site == expected_call and guard in (expected_guard, bytes.fromhex("85 ED 0F 84 70 01 00 00"))
                     and any(x["name"] == ".afm5" and x["va"] == target for x in sections)):
-                state = "v5-candidate-signatures"
+                state = ("v5-candidate-signatures" if guard == expected_guard
+                         else "v5-abi-native-signatures")
     return {
         "patch_state": state, "signatures_only": True,
         "servermove_entry": stub.hex(),
@@ -184,7 +185,7 @@ def main() -> int:
         patch = inspect_patch(read)
         print("Live executable:", executable)
         print(json.dumps(patch, indent=2))
-        if args.require_v5 and patch["patch_state"] != "v5-candidate-signatures":
+        if args.require_v5 and patch["patch_state"] not in ("v5-candidate-signatures", "v5-abi-native-signatures"):
             raise ValueError("live v5 signatures do not match; capture was not started")
         if args.inspect_only:
             return 0
@@ -289,3 +290,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
