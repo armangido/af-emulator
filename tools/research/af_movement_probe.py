@@ -92,13 +92,16 @@ def inspect_patch(read):
                     and read(compact_guard_va, 4) == bytes.fromhex("85 ED 0F 85")):
                 state = "v5-launch-scoped-signatures"
     launch_version = None
+    launch_state_table = None
     if state == "v5-launch-scoped-signatures":
         launch_va = guard_va + 5 + struct.unpack_from("<i", guard, 1)[0]
+        launch_state_table = struct.unpack("<I", read(launch_va + 0x14, 4))[0]
         launch_version = (2 if read(launch_va + 0x62, 12) == bytes.fromhex(
             "8B 87 48 01 00 00 8B 4A 0C 89 42 0C") else 1)
     return {
         "patch_state": state, "signatures_only": True,
         "launch_guard_version": launch_version,
+        "launch_state_table": f"0x{launch_state_table:08X}" if launch_state_table else None,
         "servermove_entry": stub.hex(),
         "servermove_target": f"0x{target:08X}" if target is not None else None,
         "correction_branch": guard.hex(),
@@ -234,7 +237,7 @@ def main() -> int:
             return world, controllers
 
         def snapshot(controller):
-            body = read(controller, 0x414)
+            body = read(controller, 0x458)
             pawn = struct.unpack_from("<I", body, 0x1D8)[0]
             row = {
                 "controller": f"0x{controller:08X}",
@@ -244,8 +247,30 @@ def main() -> int:
                 "controller_rotation": struct.unpack_from("<iii", body, 0x60),
                 "move_timestamp": struct.unpack_from("<f", body, 0x3F8)[0],
                 "server_move_time": struct.unpack_from("<f", body, 0x400)[0],
+                "last_correction_world_time": struct.unpack_from("<f", body, 0x3FC)[0],
+                "pending_adjustment": {
+                    "timestamp": struct.unpack_from("<f", body, 0x424)[0],
+                    "physics": body[0x428],
+                    "position": struct.unpack_from("<fff", body, 0x42C),
+                    "velocity": struct.unpack_from("<fff", body, 0x438),
+                    "base": f"0x{struct.unpack_from('<I', body, 0x444)[0]:08X}",
+                    "rotation": struct.unpack_from("<iii", body, 0x448),
+                    "ack_good_move": bool(body[0x454]),
+                },
                 "pressed_jump": bool(struct.unpack_from("<I", body, 0x384)[0] & 2),
             }
+            if patch.get("launch_state_table"):
+                try:
+                    table = read(int(patch["launch_state_table"], 16), 1024)
+                    record = next((i for i in range(0, 1024, 16)
+                                   if struct.unpack_from("<II", table, i) == (controller, pawn)), None)
+                    row["launch_protection"] = (
+                        bool(struct.unpack_from("<I", table, record + 8)[0])
+                        if record is not None else False)
+                    if record is not None and patch.get("launch_guard_version") == 2:
+                        row["guard_previous_vz"] = struct.unpack_from("<f", table, record + 12)[0]
+                except OSError as exc:
+                    row["launch_state_read_error"] = str(exc)
             if pawn:
                 p = read(pawn, 0x2AC)
                 row.update(
@@ -278,7 +303,7 @@ def main() -> int:
             emit({
                 "event": "start", "pid": pid, "build": "PH 1.0.0.24",
                 "interval_ms": args.interval_ms, "executable": executable, **patch,
-                "limitations": "sampling only; no event-hook or causal attribution",
+                "limitations": "sampling only; queued adjustment is not proof of RPC transmission; no event-hook or causal attribution",
             })
             try:
                 while time.monotonic() - began < args.seconds:

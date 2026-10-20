@@ -234,3 +234,12 @@ Found and reproduced a reset defect in launch guard revision 1: landing and imme
 The revised guard fits existing .afm5 padding (230 bytes), needs no new headers or file growth, and retains the same 1 KiB table. Full validation recognizes both previous and current guard encodings, --launch-correction upgrades revision 1 in place, and output/probe reports launch_guard_version 2. Exact backups and native/server policy reversal remain available.
 
 Bounded native x86 reproduction: revision 1 stays protected across descent to an immediate ordinary jump without a walking correction; revision 2 resets and subsequent ordinary moves use native correction. Mid-flight decreasing-velocity jump input remains protected; exact revision-1-to-2 file upgrade and probe version recognition pass. Live cause/remaining gameplay symptoms remain unverified. Next: capture the reported failure using revision 2 and identify whether it is trampoline launch, ordinary mutant jumping, or both. Mech heading remains unresolved.
+
+
+### Small airborne stepping: observation update (2026-10-20)
+
+Capture af_movement_20261021_005238_8400 confirms launch guard revision 2: 1,229 samples over 25.453 seconds, no read errors, and zero earlier adjacent falling/upward-velocity Z drops greater than 15 units. The user still reports small robotic airborne movement. ServerMove world-time updates advance by about 50 ms in 507 intervals; this is observed movement-update cadence, not proof of packet send cadence or the cause of client jitter. A descent-to-pad-launch transition at t=11.688 is not the earlier upward-flight reset signature.
+
+Extended read-only probe with native pending-adjustment timestamp, physics, position, velocity, base, rotation, good-move ACK, last correction world time, and the current controller/pawn launch-protection record plus previous Vz. Layouts follow the native correction builder disassembly. Pending position may be base-relative when base is non-null. Sampling is not atomic and queued adjustment contents do not prove RPC transmission. State-table read errors are reported without suppressing the pawn sample.
+
+Validation: Python syntax compilation; native offsets cross-checked against correction builder and emitted guard's table-address relocation. No new movement patch or gameplay fix claimed. Next evidence: one short capture with the updated probe during the small airborne stepping, to correlate launch protection and queued adjustments before changing tolerance or timing. Original v2 executable can remain installed.
