@@ -805,7 +805,9 @@ def main() -> int:
     actions.add_argument("--launch-correction", action="store_true",
                          help="install launch protection v3; v4 is withdrawn")
     actions.add_argument("--rollback-launch-v4", action="store_true",
-                         help="revert verified v4 guard bytes to v3 without changing the active policy")
+                         help="revert verified v4 guard bytes to v3; does NOT re-enable disabled launch correction")
+    actions.add_argument("--restore-trampoline", action="store_true",
+                         help="activate verified launch guard v3 for trampoline boosts (same as --launch-correction)")
     actions.add_argument("--native-correction", action="store_true",
                          help="retain v5 ABI repair and restore native correction")
     actions.add_argument("--server-correction", action="store_true",
@@ -816,13 +818,26 @@ def main() -> int:
     try:
         if args.rollback_launch_v4:
             result = rollback_launch_v4(args.path)
-        elif args.launch_correction:
+        elif args.launch_correction or args.restore_trampoline:
             result = install_launch_policy(args.path)
         elif args.native_correction or args.server_correction:
             result = set_correction_policy(
                 args.path, "native" if args.native_correction else "server")
         else:
             result = apply_patch(args.path) if args.apply else classify(args.path)
+        if result.get("correction_policy") == "native":
+            version = result.get("launch_guard_version")
+            if version == 4:
+                result["warning"] = (
+                    "launch correction is INACTIVE and v4 bytes are withdrawn; "
+                    "run --rollback-launch-v4, then --restore-trampoline if needed"
+                )
+            elif version in (1, 2, 3):
+                result["warning"] = (
+                    "launch correction is INACTIVE; native correction may undo "
+                    "trampoline boosts. Run --restore-trampoline to activate v3 "
+                    "(earlier air-control issues remain unresolved)"
+                )
         code = 0 if result["status"] != "unsupported" else 1
     except Exception as exc:
         result = {
@@ -836,7 +851,7 @@ def main() -> int:
         print(json.dumps(result, sort_keys=True))
     else:
         print(f"[{result['status'].upper()}] {result.get('message', '')}")
-        for key in ("path", "sha256", "servermove_va", "correction_policy", "launch_guard_version", "backup"):
+        for key in ("path", "sha256", "servermove_va", "correction_policy", "launch_guard_version", "backup", "warning"):
             if result.get(key):
                 print(f"{key}: {result[key]}")
     return code
