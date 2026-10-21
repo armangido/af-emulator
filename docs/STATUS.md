@@ -487,3 +487,42 @@ reproduction. Remaining decision: allow the scoped client duration-logic repair,
 or retain server-only scope with that mechanism still unresolved. Keep PR76
 draft. STATUS and PR should not promise a server-only fix or a live-verified
 client patch.
+
+
+### Ni Zhan historical fix audited directly (2026-10-21)
+
+At user's request, searched Ni-Zhan-Server-Emulator commit history for permanent,
+duration, timer, 1Hours and ConsumeType and inspected the actual patches:
+
+- 23097554e6d16e2869344ef8936a105aaf47b1d9 separates Validity=1 from
+  AvailbilityHour=-1. PH branch already implements this distinction.
+- eedd60ae42830375ae383c480f7eb267da04cb6d is the user-confirmed permanent
+  CHARACTER fix: character_wire_hours applies only when validity_hours=-1
+  AND kind='role'. It sends 2*876000 plus acquisition-age hours and applies
+  consistently to A006 and A506. All non-role items retain their durations.
+  Its threshold belongs to the x64 character formatter. Applying it broadly
+  to PH weapons was the previous failed 23290Day workaround; do not repeat.
+- c0ad23bdcf1202be1e98a7d81513b30456170015 does NOT fix timed permanent weapon
+  labels. It adds client ConsumeType metadata/filtering to the grant UI.
+  The template explicitly warns Consume_Time may display Hours/Days even for
+  -1 permanent ownership and recommends a verified Consume_None variant for
+  no timer. It preserves exact item IDs, grant semantics and client files.
+  PH's failing snake/bow entries are Consume_Time; no same-resource permanent
+  snake/QBS09/Jungle Bolo variant was found in the inspected563 catalog rows.
+- 76848cb120bbf3d8d8bb50206ddeaf258471ea6e tried zero acquisition timestamps
+  for permanent characters. 4cb423db2847097bb1b530b847c8670d41c83b9c reverted
+  it after live reports of newly broken 1Hours labels. Do not revive it.
+- 38d0e85084535913c640a143564e2d59206ad3d0 edits finite rental expiry from now
+  while explicitly preserving ConsumeType; it is not a permanent display fix.
+
+Conclusion limited to the inspected history: Ni Zhan tackled this family of
+problems, but the confirmed character fix and timed-weapon grant guidance are
+different mechanisms. No general timed-permanent-weapon server fix was found
+in these commits. Source links are reproducible GitHub commit URLs under
+armangido/Ni-Zhan-Server-Emulator/commit/<SHA>.
+
+No production code, client package or data mutation made in this comparison.
+No tests run. The existing PH per-owned client guard remains an unverified
+candidate; server-only display repair remains unresolved. Do not ask again for
+the already-provided bow comparison or claim the Ni Zhan character fix solves
+this PH weapon case.
