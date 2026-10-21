@@ -5975,6 +5975,41 @@ for _cmd in (
 
 
 
+def _ph_load_permanent_item_aliases():
+    """Opt-in wire IDs paired with an installed ItemLibrary configuration."""
+    path = Path(__file__).with_name("permanent_item_aliases.json")
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("version") != 1 or not isinstance(data.get("aliases"), dict):
+        raise ValueError("Unsupported permanent_item_aliases.json")
+    aliases = {int(source): int(target) for source, target in data["aliases"].items()}
+    known = set(V140_SHOP_ITEM_MAP.values())
+    if (not aliases or any(source not in known for source in aliases)
+            or any(not 0 < target < 0x80000000 for target in aliases.values())
+            or len(set(aliases.values())) != len(aliases)
+            or set(aliases.values()) & known
+            or set(aliases.values()) & set(aliases)):
+        raise ValueError("Invalid or colliding permanent item aliases")
+    log("MALL", f"PERMANENT-CONFIG-v1 enabled {len(aliases)} client item aliases")
+    return aliases
+
+
+_PH_PERMANENT_ITEM_ALIASES = _ph_load_permanent_item_aliases()
+
+
+def _ph_permanent_wire_item_id(prop, duration_hours=None):
+    """Keep canonical database IDs; project only unlimited ownership on wire."""
+    item_id = int(prop["item_id"])
+    if duration_hours is None:
+        duration_hours = int(prop.get(
+            "avail_hours", prop.get("validity", V109_ITEM_HOURS)
+        ))
+    if int(duration_hours) <= 0:
+        return _PH_PERMANENT_ITEM_ALIASES.get(item_id, item_id)
+    return item_id
+
+
 def _v111_pack_inventory_prop(p, session_uin=V109_UIN):
     duration_hours = int(p.get("avail_hours", p.get("validity", V109_ITEM_HOURS)))
     # Exact starter rows used a synthetic ten-year duration and no acquisition
@@ -5991,7 +6026,7 @@ def _v111_pack_inventory_prop(p, session_uin=V109_UIN):
     p = _r13_project_prop(p, session_uin)
     return _v109_pack_prop_info(
         int(p["gid"]),
-        int(p["item_id"]),
+        _ph_permanent_wire_item_id(p, duration_hours),
         owner_gid=int(p.get("owner_gid", 0)),
         location=int(p.get("location", V109_LOC_BAG)),
         durability=int(p.get("durability", 100)),
@@ -6358,7 +6393,7 @@ def _v140_build_buy_response(
         for prop in row.get("props", []):
             prop_rows.append(
                 _v48_u64(_r13_wire_gid(prop["gid"], self_uin))
-                + _v48_u32(prop["item_id"])
+                + _v48_u32(_ph_permanent_wire_item_id(prop))
                 + _v48_u32(
                     -1 if int(prop.get("avail_hours", V140_ITEM_AVAIL_HOURS)) <= 0
                     else int(prop.get("avail_hours", V140_ITEM_AVAIL_HOURS))

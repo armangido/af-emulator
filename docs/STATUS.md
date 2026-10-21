@@ -526,3 +526,41 @@ No tests run. The existing PH per-owned client guard remains an unverified
 candidate; server-only display repair remains unresolved. Do not ask again for
 the already-provided bow comparison or claim the Ni Zhan character fix solves
 this PH weapon case.
+
+
+### No-UI-package route: bow configuration alias candidate (2026-10-21)
+
+User explicitly rejected TGameGfxUI.u changes. Closed PR77; do not offer or
+install either prior UI ZIP. No .u/native/process modification is allowed by
+this continuation. Server-only display encoding remains unestablished.
+
+Found and decoded the existing uploaded DefaultItemLibrary.ini (SHA256
+0328404749adf6273ab28e82fe25c53a465276383b4773a2a2e4c2a39892a45f).
+It contains563 RawItemDatas; matching PH runtime property has CPF_Config and
+ConfigName ItemLibrary. Prepared a separate BOW-ONLY config candidate on
+fix/permanent-bow-config-alias. This changes client item configuration, not
+UI/script packages, and must not be described as strictly server-only.
+
+Original563 rows are byte-preserved. Appended190627 clones100627, changing only
+nItemID and ConsumeType to0. Resources, icon and stats are preserved. Optional
+server/permanent_item_aliases.json projects only unlimited bow inventory/A506
+to190627; rentals and SQLite keep100627. Manifest absence preserves baseline.
+No active manifest or game config is committed. Reproducible builder, installer
+source and docs/BOW_PERMANENT_CONFIG_CANDIDATE.md are committed on the candidate.
+
+Earlier converted-row+24 resource comparison actually compared icon IDs.
+Rechecked true ResID1/ResID2 in the decoded config; failing weapon resources
+still have no existing alternative entry. See candidate docs for correction.
+
+Private PH-Permanent-Bow-Config-Candidate.zip includes the config, optional map,
+and standard-library install/restore launchers. Input/output hashes enforced;
+backup and temporary-copy restore checked. Focused projection/A506/rental and
+config roundtrip checks passed, no broad suite. Nothing installed on Windows.
+
+Next live gate: update the candidate server branch, close client/stop server,
+run INSTALL.cmd and select installed DefaultItemLibrary.ini and candidate
+server script; restart both. Inspect EXISTING bow, icon/stats/equip and one
+rental. No repurchase. Expect normal non-timed presentation, not necessarily
+a literal Permanent string. Mall ownership association, client config loading,
+and gameplay alias acceptance are unresolved. Do not expand beyond bow or
+promote until checked; RESTORE.cmd restores config/removes matching map.
