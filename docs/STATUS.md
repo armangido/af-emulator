@@ -308,3 +308,29 @@ established PH source. Do not patch or overwrite it. Requested upload target:
 No additional server encoding mutation, binary modification, migration or broad
 test suite after this failed check. Earlier claims of a complete fix are superseded
 by this measured UI-path finding. Exact package identity is the remaining blocker.
+
+
+### Uploaded package verified; correct UI package identified (2026-10-21)
+
+Uploaded /home/nzbuild/tgameafdevdump/UTGame_PH_STORAGE.u is 33822978 bytes,
+SHA256 fee83faf8bcff8df1e9d870d0fdacd407d160e657a82275ac41dc5b267cb0ef3.
+Decoded its Tencent AES header and 78 LZO chunks in temporary files only. It is
+PH UE3 758/licensee 2 (engine 7026), expanded extent 81260104, 39532 names,
+3720 imports, 103173 exports and 728 classes. Original input remains unchanged.
+The validated export/name tables do NOT contain TGUI_ItemList,
+UpdateItemDataInfo or the requested bag-display functions.
+
+Corrected the earlier package assumption using the full client object chain:
+UpdateItemDataInfo -> TGUI_ItemList (0x21A3CC00) -> TGameGfxUI (0x07F43900).
+The requested persistent UI fix belongs to TGameGfxUI.u, not UTGame.u.
+The previous request for UTGame.u was premature and does not establish a blocker
+inside the uploaded package. Do not append invented exports or patch an unrelated
+function in UTGame.u.
+
+No TGameGfxUI package was found in the bounded tgameafdevdump/private-game-packages
+search. The connected desktop device is offline, so direct local retrieval is
+unavailable. Next required input is the installed PH TGameGfxUI.u uploaded as
+/home/nzbuild/tgameafdevdump/TGameGfxUI_PH_STORAGE.u. Then decode and verify its
+export payloads against the recovered client functions before building the
+per-owned-item unlimited guard and reversible installer. No new code/package
+patch, data mutation or live display success claimed in this milestone.
