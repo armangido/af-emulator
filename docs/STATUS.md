@@ -526,3 +526,31 @@ No tests run. The existing PH per-owned client guard remains an unverified
 candidate; server-only display repair remains unresolved. Do not ask again for
 the already-provided bow comparison or claim the Ni Zhan character fix solves
 this PH weapon case.
+
+
+### Separate client duration candidate prepared (2026-10-21)
+
+Branch fix/ph-owned-permanent-display-candidate is stacked on the existing
+server PR76 branch. It carries only the standard-library installer source and
+reviewable behavior/identity documentation at docs/PH_PERMANENT_DURATION_CANDIDATE.md.
+The private PH-Permanent-Duration-Candidate.zip supplies patch.b85 and
+INSTALL.cmd / RESTORE.cmd. This is explicitly a client duration-logic change,
+not a server-only fix. No installed Windows client file has been modified here.
+
+The bytecode payload, input/output SHA256 and installer implementation are
+unchanged from the earlier offline-validated candidate. New packaging adds a
+double-click restore launcher and clearly states that Windows loading/display
+are unverified. Existing validation was reused; no broad suite or new live run.
+
+Per-owned -1 bypasses only the date calculation; rentals take the original
+arguments and function. All three Storage/bag functions are covered. Exact-version
+hash checks, original backup and atomic replacement remain. No game package or
+private delta is committed to GitHub. No server or SQLite behavior changes in
+this candidate.
+
+Next necessary live check: close game, extract candidate, run INSTALL.cmd and
+select installed PH TGameGfxUI.u. Relaunch and inspect existing Super Compound
+Bow, snake weapons and one finite rental. If loading fails, use RESTORE.cmd.
+Keep separate draft candidate unmerged pending that result. This does not
+supersede the user's earlier server-only preference with an applied client
+change; it makes the client alternative concrete and reviewable.
