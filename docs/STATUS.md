@@ -170,3 +170,38 @@ Further static evidence from PH dump:
 - UDKBase.UDKJumpPad.Touch queues PendingTouch. PostTouch contains the JumpVelocity-to-pawn-Velocity write and associated physics, gravity and air-control handling. This shows a surviving scripted launch path, not proof that the affected Bio map uses that exact class or that the server executes it during a failed launch.
 
 Validation: helper Python syntax compiled on NiZhanTest; no Windows sampling run performed. Both reported gameplay failures remain unresolved. The current patch only fixes constant relocation; no speculative impulse boost, correction bypass, or vehicle yaw inversion has been installed. Next evidence required is one capture covering successful/failed pad use and purchasing while facing backward. It will distinguish persistent heading/possession disagreement from vertical-velocity divergence; event-level tracing may still be necessary.
+
+
+## Backpack purchase live refresh (2026-10-21)
+
+Experimental branch: `fix/backpack-purchase-live-refresh`, based on main
+769929e0f26db135e438d946e422efb99731ac1d. Purchase persistence and the A506
+response already existed; successful purchases previously published A006
+snapshots without an A00A PROP/ADD notification for the live avatar cache.
+
+Added a post-commit property-add publication before the full A006 snapshot and
+PlayerInfo refresh. Reuses AF's 70-byte property encoder with the authenticated
+session UIN, sends only new transaction rows (including bundle children), and
+chunks additions into at most five rows. Rejected/rolled-back purchases do not
+reach this publication. Existing wallet-only A00A calls retain their 36-byte
+body. Purchasing does not auto-select a backpack or move weapons.
+
+Reference: Ni-Zhan-Server-Emulator/nzqq/services/zone/inventory_refresh.py,
+build_grant_notifications. AF uses its existing 34-byte fixed fields before
+Count, rather than the x64 reference's 38. ADD=1 plus PropInfo is adapted from
+the reference; PH live handling of this array remains unverified (issue #57).
+Five-row chunks are conservative, not a newly recovered PH A00A array limit.
+No native offsets, executable patches, or x64 header bytes were transplanted.
+
+Validation: Python AST/syntax and isolated execution of the actual encoders and
+sender passed: framing, count/ADD/property rows, 5/5/2 chunk boundaries,
+per-account UIN, immutable bag ownership, empty additions, oversized/invalid-flag
+rejection, and unchanged wallet packet length. This does not prove stock-client
+UI behavior. No broad suite or Windows game run was performed.
+
+Next live check: restart this branch's server and reconnect. Select a bag with
+weapons, purchase No.3/4/5 Backpack in Mall, and open Storage without relogging.
+Confirm the new bag appears/unlocks immediately, the current bag stays selected,
+and its weapons remain intact. Select the new bag, then relog to check persistence.
+Capture server logs including `post-buy ADD`, A506 and A006 plus a screenshot if
+it remains locked. Do not promote to main until the PH live callback is confirmed.

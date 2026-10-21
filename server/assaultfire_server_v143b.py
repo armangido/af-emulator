@@ -6363,7 +6363,20 @@ def _v140_build_buy_response(
     )
 
 
-def _v140_build_update_player_property(update_flag, reason):
+def _v140_build_update_player_property(
+    update_flag, reason, *, added_props=(), session_uin=V109_UIN
+):
+    # PH fixed fields occupy 34 bytes before Count (x64 uses 38).
+    # Reuse the PH PropInfo encoder; never splice an x64 packet here.
+    added_props = list(added_props)
+    if len(added_props) > 5:
+        raise ValueError("A00A live additions must be chunked to at most 5 props")
+    if added_props and not (int(update_flag) & UPDATE_FLAG_PROP):
+        raise ValueError("A00A additions require UPDATE_FLAG_PROP")
+    updates = b"".join(
+        _v48_u16(1) + _v111_pack_inventory_prop(prop, session_uin)
+        for prop in added_props
+    )  # UpdateProp_ToClient: ADD operation + PropInfo.
     wallet = _v140_wallet()
     experience = (
         int(V140_MALL_STATE.get("experience", 0))
@@ -6380,15 +6393,38 @@ def _v140_build_update_player_property(update_flag, reason):
         + _v48_i32(experience)        # Persisted total; client derives displayed level
         + _v48_i32(0)                 # EvolutionPoint
         + _v48_i32(0)                 # CardPoint
-        + _v48_u16(0)                 # UpdateProp count
+        + _v48_u16(len(added_props))  # UpdateProp count
+        + updates
     )
-    if len(body) != 36:
+    if len(body) != 36 + 72 * len(added_props):
         raise AssertionError(f"A00A UpdatePlayerProperty body len={len(body)}")
     return _v62_build_server_app(
         TGAME_ZN_MAGIC,
         TGAME_ZN_NTF_UPDATE_PLAYER_PROPERTY,
         body,
     )
+
+
+def _v140_send_purchase_prop_additions(conn, key, label, props, session_uin):
+    """Publish committed purchase rows to the avatar's live ownership cache.
+
+    A006 alone replaces storage rows without the live property-add callback.
+    Send only this transaction's new rows, including bundle children, before
+    the complete snapshot. Do not equip a purchased bag or alter its contents.
+    """
+    props = list(props)
+    for offset in range(0, len(props), 5):
+        chunk = props[offset:offset + 5]
+        packet = _v140_build_update_player_property(
+            UPDATE_FLAG_PROP, UPDATE_REASON_BUY,
+            added_props=chunk, session_uin=session_uin,
+        )
+        _v48_send_app(
+            conn, key, packet, label,
+            f"ZN2C_NTF_UPDATEPLAYERPROPERTY post-buy ADD "
+            f"uin={session_uin} count={len(chunk)} "
+            f"items={[int(prop['item_id']) for prop in chunk]}",
+        )
 
 
 def _v140_build_authoritative_wallet_refresh():
@@ -11053,6 +11089,17 @@ def handle_placeholder(conn, addr, label):
                                                     label,
                                                     purchase_moneyflow_rows,
                                                     source="live-buy",
+                                                )
+
+                                                # Invalidate the live avatar ownership cache only
+                                                # after the atomic purchase succeeded. A006 alone
+                                                # does not run the property-add UI callback.
+                                                _v140_send_purchase_prop_additions(
+                                                    conn,
+                                                    active_tgame_key,
+                                                    label,
+                                                    all_new_props,
+                                                    session_uin=_v150_role_uin(role_state),
                                                 )
 
                                                 # Publish the newly authoritative inventory.
@@ -16267,3 +16314,4 @@ if __name__ == "__main__":
                 ready=False,
                 reason="server shutting down",
             )
+
