@@ -383,3 +383,63 @@ Relaunch and inspect existing permanent weapons/bags, a finite rental, then a
 new permanent purchase. Confirm no 1Hour/23290Day and purchase live refresh still
 works. Restore via --restore if package loading fails. PR #76 remains unverified
 as a complete user-visible fix until this Windows check passes.
+
+
+### UI patch withdrawn; compare real permanent AP ownership (2026-10-21)
+
+User correctly requested tracing a working permanent AP purchase before changing
+the client. The previous PH-Permanent-UI-Fix.zip is withdrawn from the proposed
+solution: do not install it. If installed, restore its verified original backup.
+Removed tools/research/apply_ph_permanent_ui.py from this branch. The historical
+package research above remains evidence, not a required client modification.
+
+Server trace: AP (internally TP) and GP both enter _v140_plan_purchase, obtain
+the price-index duration from V140_SHOP_AVAIL_HOURS, allocate through
+_v140_build_commodity_props / _v140_make_prop, and publish the same A506 and
+shared A00A/A006 property encoders. Currency selects wallet/payment validation;
+there is no separate permanent-AP encoder to copy. Both publish <=0 as -1 on
+this branch. No new duration, date, currency or inventory mutation was made.
+
+Read-only PH dump comparison now resolves the actual item library, rather than
+assuming cached PlayerPropInfo.ConsumeType alone controls presentation:
+GetFPSItemByItemID exec 0x013DF0B0 calls 0x015B2280. The getter binary-searches
+ItemDatas by nItemID at row+20, stride156, and returns the corresponding catalog
+record. Class pointer at 0x020D6CA8 -> 0x09088400; class default object at
+class+0x170 -> 0x07F34320; ItemDatas at default+0x3C -> 0x23270000 with 563 rows.
+Reflected FItemData.ConsumeType is row+44. This is the field used by the actual
+Storage function after GetFPSItemByItemID(owned ResourceIdIndex).
+
+Measured catalog examples:
+- No.3/4/5 Backpack items 100035/100036/100037: ConsumeType=0.
+- Phantom 100458, Jasmine 100470: ConsumeType=0; owned hours=-1.
+- Snake weapons 100479..100484, QBS09 100497, Jungle Bolo 100058:
+  ConsumeType=1 (the date-computation display path).
+- Permanent AP Super Compound Bow item100627 (commodity200620, AP16900,
+  catalog offer -1) also has ConsumeType=1. Existing owned GID-low167 has
+  hours=-1 and zero DueDataTime in the supplied dump. Other unlimited AP
+  candidates 100587,100410,100629 also have ConsumeType=1.
+
+Thus do NOT assert all permanent AP purchases are non-timed, or that currency
+causes this UI behavior. The user did not remember the exact working AP item.
+A working AP label has not yet been correlated with one exact item ID in this
+dump. The compound bow is a useful existing-item falsifier, not a verified
+working example. Inspect it in the unmodified client before selecting a fix.
+
+Searched all563 ItemDatas for records sharing each failing snake/QBS09/Jungle
+Bolo ResID: each has exactly one catalog record, all timed. No safe permanent
+variant mapping was found; do not substitute an unrelated weapon ID or globally
+change consumption mode (which would affect rentals).
+
+Reviewed original screenshot image(20261021-110001).png: shows 1Hour on snake
+weapon entries and two equipped weapon slots. It does not prove that the
+backpack entitlement's own label is 1Hour. Keep that distinction in further
+diagnosis.
+
+Next necessary evidence: with stock TGameGfxUI.u, inspect existing Super Compound
+Bow (no purchase required) and capture its duration label. If another AP weapon
+shows Permanent, identify that exact weapon/row for comparison. Then compare
+its consumed catalog branch and ownership wire fields with a failing snake row.
+Until then the server-only mechanism is unresolved; no UI patch, far-future
+date, overflow trick, generic huge-hour workaround or another speculative
+server change is proposed. PR #76 remains draft and is not a completed fix.
+No broad suite run; this milestone is source/native/cache comparison only.
