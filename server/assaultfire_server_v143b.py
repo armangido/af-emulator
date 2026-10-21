@@ -4007,6 +4007,17 @@ def _v109_pack_prop_info(gid, item_id, owner_gid=0, location=V109_LOC_BAG,
                          avail_hours=V109_ITEM_HOURS, obtain_time=0,
                          uin=V109_UIN):
     """Pack one proto_c2zn.tdr PropInfo row (exactly 70 bytes)."""
+    # Validity is an active flag; AvailHour carries the duration.
+    duration_hours = int(avail_hours)
+    now = int(time.time())
+    active = duration_hours <= 0 or not obtain_time or (
+        int(obtain_time) + duration_hours * 3600 > now
+    )
+    if duration_hours <= 0:
+        age_seconds = max(0, now - int(obtain_time)) if obtain_time else 0
+        # Adapt Ni Zhan's 876000 remaining-hour permanent threshold.
+        # Keep saved -1/0 sentinels away from the signed UI clamp to 1 hour.
+        duration_hours = 2 * 876000 + (age_seconds + 3599) // 3600
     raw = (
         _v48_u64(uin)
         + _v48_u64(gid)
@@ -4014,12 +4025,12 @@ def _v109_pack_prop_info(gid, item_id, owner_gid=0, location=V109_LOC_BAG,
         + _v48_u64(0)                  # ResFlag
         + _v48_u32(1)                  # StackNum
         + _v48_u64(obtain_time)        # ObtainTime
-        + _v48_u32(avail_hours)        # Validity
+        + _v48_u32(int(active))        # Validity: active flag
         + _v48_u32(durability)
         + _v48_u32(durability_max)
         + _v48_u64(owner_gid)
         + _v48_u8(location)
-        + _v48_u32(avail_hours)
+        + _v48_u32(duration_hours)     # AvailHour: display duration
         + _v48_u32(0)                  # UseHour
         + _v48_u8(gain_type)
     )
@@ -5972,7 +5983,7 @@ def _v111_pack_inventory_prop(p, session_uin=V109_UIN):
         durability=int(p.get("durability", 100)),
         durability_max=int(p.get("durability_max", 100)),
         gain_type=int(p.get("gain_type", 0)),
-        avail_hours=int(p.get("validity", p.get("avail_hours", V109_ITEM_HOURS))),
+        avail_hours=int(p.get("avail_hours", p.get("validity", V109_ITEM_HOURS))),
         obtain_time=int(p.get("obtained_at", 0) or 0),
         uin=int(session_uin),
     )

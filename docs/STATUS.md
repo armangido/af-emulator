@@ -205,3 +205,27 @@ Confirm the new bag appears/unlocks immediately, the current bag stays selected,
 and its weapons remain intact. Select the new bag, then relog to check persistence.
 Capture server logs including `post-buy ADD`, A506 and A006 plus a screenshot if
 it remains locked. Do not promote to main until the PH live callback is confirmed.
+
+
+## Permanent purchase duration display (2026-10-21)
+
+User confirmed PR #74 live backpack unlock works and merged it. Follow-up:
+permanent purchases show "1 hour". The shared PH encoder copied duration into
+both Validity and AvailHour, including -1/0 unlimited sentinels. The Ni Zhan
+reference in nzqq/protocol/modern_zone.py identifies Validity as an active flag
+and documents a GetAvailTimeStr permanent threshold of 876000 remaining hours.
+
+The PH shared encoder now emits active=1/0 based on finite expiry and projects
+non-positive unlimited sentinels to 1752000 hours plus elapsed acquisition age.
+Positive rental durations remain unchanged. Prefer saved avail_hours over the
+legacy validity duration. No SQLite values/acquisition times change. Login A006,
+purchase A00A and inventory replay use this encoder, including existing bags.
+
+Focused encoder verification covers -1/0 sentinels, timed and expired rentals,
+old acquisition times, 70-byte layout, and immutable inputs. No broad suite run.
+PH visual behavior still needs confirmation: the threshold is adapted from the
+x64 reference, not independently recovered from PH bytecode.
+
+Next: restart/reconnect and inspect the existing permanent bag (no re-purchase
+needed). Confirm Permanent instead of 1 hour, buy another permanent item, and
+confirm finite rentals retain their duration and immediate unlock still works.
