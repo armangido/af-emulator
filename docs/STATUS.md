@@ -240,3 +240,39 @@ the Validity active flag correction and native -1/0 AvailHour sentinels.
 Do not label this visually verified. Finite/legacy rows are not converted to
 permanent based on appearance alone. Next: restart/reconnect and inspect an
 actual permanent Mall purchase; distinguish these from starter/legacy rows.
+
+
+### Client Storage dump and PH sentinel correction (2026-10-21)
+
+Analyzed the 1.1 GiB full client dump at
+/home/nzbuild/tgameafdevdump/TGame_CLIENT_STORAGE.DMP read-only. Native cached
+PlayerPropInfo rows preserve AvailabilityHour=0 for snake items (100479/100480),
+-1 for purchased bags, and 87600 with zero acquisition date for legacy starters
+QBS09/Jungle Bolo. The symptom is not absence of an inventory refresh.
+
+Recovered PH proto_c2zn metadata contains the exact AvailbilityHour description:
+item validity duration, -1 means unlimited. Validity's separate description is
+0=invalid, 1=valid after confirmation. Thus retain the active flag fix, but do
+not conflate the catalog/backend unlimited sentinel 0 with the PH wire sentinel.
+
+Read-only native/script evidence: client GetAvailTimeStr (527 bytes) compares
+hours exactly to -1 for UnitName_Forever. The inspected time-consumed script path
+calls OnComputeSpaceTime, native wrapper 0x013AB0B0 -> 0x0152CEF0, whose date
+validation/expiry paths return a minimum of one hour. This explains why an
+invalid/expired due date is displayed as 1Hour rather than establishing that
+ownership really expires in one hour. Do not apply the x64 large-hour workaround.
+
+Implementation: normalize all server unlimited durations <=0 to wire -1 in the
+shared PropInfo encoder and A506 buy-result duration. For exact starter template
+GID-low/item pairs ONLY, zero acquisition date plus the synthetic 87600-hour
+default is projected to permanent. Positive dated rentals, different GIDs/items,
+and other positive durations remain unchanged. Saved SQLite rows are untouched.
+Both A006 and A00A reuse the shared encoder; no repurchase needed.
+
+Focused checks passed for -1/0, exact cross-account starter matching, finite,
+dated and nonstarter preservation, immutable input and 70-byte packet layout.
+No broad suite, native patch, or Windows gameplay run. Visual confirmation is
+still required; packet/cache/script evidence is not itself a live UI pass.
+Next: update fix/permanent-purchase-duration, restart the server and fully exit
+and relaunch TGame.exe to clear its UI cache; inspect existing snake weapons,
+QBS09/Jungle Bolo, bags and one finite rental. PR #76 carries this follow-up.

@@ -4009,6 +4009,10 @@ def _v109_pack_prop_info(gid, item_id, owner_gid=0, location=V109_LOC_BAG,
     """Pack one proto_c2zn.tdr PropInfo row (exactly 70 bytes)."""
     # Validity is an active flag; AvailHour carries the duration.
     duration_hours = int(avail_hours)
+    # PH proto_c2zn: AvailbilityHour=-1 means unlimited. Catalog 0 is a
+    # server-side unlimited sentinel too, but the client renders it as 1Hour.
+    if duration_hours <= 0:
+        duration_hours = -1
     now = int(time.time())
     active = duration_hours <= 0 or not obtain_time or (
         int(obtain_time) + duration_hours * 3600 > now
@@ -5972,6 +5976,18 @@ for _cmd in (
 
 
 def _v111_pack_inventory_prop(p, session_uin=V109_UIN):
+    duration_hours = int(p.get("avail_hours", p.get("validity", V109_ITEM_HOURS)))
+    # Exact starter rows used a synthetic ten-year duration and no acquisition
+    # date. They are not rentals. Repair their wire view without changing SQLite
+    # or converting an ordinary purchased rental with a positive duration.
+    if (not int(p.get("obtained_at", 0) or 0)
+            and duration_hours == V109_ITEM_HOURS
+            and any(
+                (int(p["gid"]) & 0xFFFFFFFF) == (int(seed["gid"]) & 0xFFFFFFFF)
+                and int(p["item_id"]) == int(seed["item_id"])
+                for seed in V140_STARTER_INVENTORY
+            )):
+        duration_hours = -1
     p = _r13_project_prop(p, session_uin)
     return _v109_pack_prop_info(
         int(p["gid"]),
@@ -5981,7 +5997,7 @@ def _v111_pack_inventory_prop(p, session_uin=V109_UIN):
         durability=int(p.get("durability", 100)),
         durability_max=int(p.get("durability_max", 100)),
         gain_type=int(p.get("gain_type", 0)),
-        avail_hours=int(p.get("avail_hours", p.get("validity", V109_ITEM_HOURS))),
+        avail_hours=duration_hours,
         obtain_time=int(p.get("obtained_at", 0) or 0),
         uin=int(session_uin),
     )
@@ -6343,7 +6359,10 @@ def _v140_build_buy_response(
             prop_rows.append(
                 _v48_u64(_r13_wire_gid(prop["gid"], self_uin))
                 + _v48_u32(prop["item_id"])
-                + _v48_u32(prop.get("avail_hours", V140_ITEM_AVAIL_HOURS))
+                + _v48_u32(
+                    -1 if int(prop.get("avail_hours", V140_ITEM_AVAIL_HOURS)) <= 0
+                    else int(prop.get("avail_hours", V140_ITEM_AVAIL_HOURS))
+                )
             )
 
         parts.append(
