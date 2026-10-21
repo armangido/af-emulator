@@ -443,3 +443,47 @@ Until then the server-only mechanism is unresolved; no UI patch, far-future
 date, overflow trick, generic huge-hour workaround or another speculative
 server change is proposed. PR #76 remains draft and is not a completed fix.
 No broad suite run; this milestone is source/native/cache comparison only.
+
+
+### Super Compound Bow reproduction confirmed (2026-10-21, Dubai)
+
+Inspected both newly supplied screenshots directly. image(20261021-115457).png
+shows Mall Super Compound Bow at AP16900 (Permanent), marked Purchased.
+image(20261021-115508).png shows the same named bow equipped in Bag1 with
+1Hour in Storage, and 1Hour on the equipped weapon slot. This supersedes the
+previous request for a working AP comparison: this candidate is confirmed
+FAILING, not working. Do not ask the user to repeat this check or repurchase.
+
+The existing dump's bow catalog entry item100627, commodity200620, has
+ConsumeType=1, owned hours=-1 and zero DueDataTime. Purchase planning obtains
+-1 from the selected permanent offer, _v140_make_prop keeps expires_at=0,
+and the shared property encoder emits -1. Mall reads the offer duration;
+Storage reads the owned item and uses the catalog's timed display branch.
+The exact -1 -> UnitName_Forever branch in GetAvailTimeStr was decoded again
+from the original UTGame.u; it exists, but the timed Storage path calls
+OnComputeSpaceTime first and passes its positive result instead. Thus the
+observed Mall label is not evidence that permanent AP inventory display works.
+
+Additional native investigation is read-only: inspected cached-struct query/
+replacement wrappers and related constructors/copy helpers, collected original
+client code by respecting minidump memory ranges, and examined the loaded
+ProtocalHandler.dll. No additional server permanent flag or callback selecting
+a different FItemData consumption branch has been identified. These scans are
+NOT a completed trace of every packet-to-cache writer. Do not describe them
+as proof that every server-only approach is mathematically impossible.
+
+Bounded diagnosis: canonical server ownership alone is insufficient for this
+stock timed display branch. The direct repair supported by current evidence
+is a per-owned AvailabilityHour=-1 guard before date computation in the three
+Storage/bag display functions, with rentals retaining the original computation.
+This changes client duration logic, not UI layout or game ownership. The earlier
+private candidate and its static validation exist, but remain withdrawn pending
+agreement on client changes; Windows loading/display has not been verified.
+Respect the user's requested server-side direction: no client patch is applied,
+no new server duration/date guess, catalog mutation or SQLite migration made.
+
+No further screenshot, package upload or purchase is needed to establish this
+reproduction. Remaining decision: allow the scoped client duration-logic repair,
+or retain server-only scope with that mechanism still unresolved. Keep PR76
+draft. STATUS and PR should not promise a server-only fix or a live-verified
+client patch.
