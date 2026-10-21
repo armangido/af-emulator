@@ -4013,11 +4013,9 @@ def _v109_pack_prop_info(gid, item_id, owner_gid=0, location=V109_LOC_BAG,
     active = duration_hours <= 0 or not obtain_time or (
         int(obtain_time) + duration_hours * 3600 > now
     )
-    if duration_hours <= 0:
-        age_seconds = max(0, now - int(obtain_time)) if obtain_time else 0
-        # Adapt Ni Zhan's 876000 remaining-hour permanent threshold.
-        # Keep saved -1/0 sentinels away from the signed UI clamp to 1 hour.
-        duration_hours = 2 * 876000 + (age_seconds + 3599) // 3600
+    # The x64 reference's large-hour workaround is character-specific.
+    # Weapons/backpacks need their native unlimited sentinel; large positive
+    # values are rendered literally as thousands of days in the PH armory.
     raw = (
         _v48_u64(uin)
         + _v48_u64(gid)

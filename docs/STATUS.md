@@ -229,3 +229,14 @@ x64 reference, not independently recovered from PH bytecode.
 Next: restart/reconnect and inspect the existing permanent bag (no re-purchase
 needed). Confirm Permanent instead of 1 hour, buy another permanent item, and
 confirm finite rentals retain their duration and immediate unlock still works.
+
+
+### PH screenshot correction (2026-10-21)
+
+Screenshots show 23290Day on snake weapons and 1Hour on QBS09/Jungle Bolo.
+The generic positive-hour conversion was incorrect: Ni Zhan applies that
+workaround only to role items. Removed it from the shared PH encoder. Retain
+the Validity active flag correction and native -1/0 AvailHour sentinels.
+Do not label this visually verified. Finite/legacy rows are not converted to
+permanent based on appearance alone. Next: restart/reconnect and inspect an
+actual permanent Mall purchase; distinguish these from starter/legacy rows.
