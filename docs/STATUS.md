@@ -276,3 +276,35 @@ still required; packet/cache/script evidence is not itself a live UI pass.
 Next: update fix/permanent-purchase-duration, restart the server and fully exit
 and relaunch TGame.exe to clear its UI cache; inspect existing snake weapons,
 QBS09/Jungle Bolo, bags and one finite rental. PR #76 carries this follow-up.
+
+
+### Failed live check: PH Storage ignores unlimited duration in timer branch (2026-10-21)
+
+New supplied 14:59 log/screenshot confirms the current encoder is active:
+QBS09, Jungle Bolo, bags and snake weapons are published with Validity=1 and
+AvailbilityHour=-1. The screenshot still shows 1Hour. Therefore canonicalizing
+the sentinel was necessary but NOT sufficient, and PR #76 is not a verified UI fix.
+Do not repeat that live test or change rental durations again without new evidence.
+
+Full existing TGame_CLIENT_STORAGE.DMP analysis identifies the actual Storage paths:
+- TGUI_ItemList.UpdateItemDataInfo: 8988 script bytes at 0x21BEA000.
+- TGUI_BagContent.UpdateBagContent: 4803 bytes at 0x22DB8C00.
+- GfxMovie_BagList.UpdateBagContentShowUI: 4166 bytes at 0x23036400.
+All inspect FItemData.ConsumeType (reflected property 0x22204BA0, field offset 44)
+and choose OnComputeSpaceTime for ConsumeType=1, without an owned
+PlayerPropInfo.AvailabilityHour unlimited guard at that branch.
+The native wrapper 0x013AB0B0 calls 0x0152CEF0; invalid/expired date paths return
+one hour. GetAvailTimeStr has a separate exact -1 -> UnitName_Forever path, but
+the timed branch supplies the computed positive value instead.
+
+Required next implementation: add a PER-OWNED-PROP unlimited guard in the actual
+item-list and both bag display paths; preserve catalog consumption mode and
+finite rentals. Do not globally change item ConsumeType or patch all 1Hour text.
+Need exact PH client UTGame.u to identify disk exports and safely build/verify a
+reversible package patch. The file found at workspace/private-game-packages/
+original/UTGame.u is a 103963014-byte wrapped package from separate work, not an
+established PH source. Do not patch or overwrite it. Requested upload target:
+/home/nzbuild/tgameafdevdump/UTGame_PH_STORAGE.u.
+No additional server encoding mutation, binary modification, migration or broad
+test suite after this failed check. Earlier claims of a complete fix are superseded
+by this measured UI-path finding. Exact package identity is the remaining blocker.
