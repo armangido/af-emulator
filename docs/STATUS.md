@@ -334,3 +334,52 @@ unavailable. Next required input is the installed PH TGameGfxUI.u uploaded as
 export payloads against the recovered client functions before building the
 per-owned-item unlimited guard and reversible installer. No new code/package
 patch, data mutation or live display success claimed in this milestone.
+
+
+### PH UI package guard built; live validation pending (2026-10-21)
+
+Verified the uploaded TGameGfxUI_PH_STORAGE.u: 3,885,948 bytes, SHA256
+b418d11744774155c3961668615921038b92e6e6700245285ced4b5b22fcbc5b.
+It is the PH 758/2, engine 7026 UI package and contains all three recovered
+inventory functions. Original uploaded assets remain untouched.
+
+Built a per-owned-row guard in GfxMovie_BagList.UpdateBagContentShowUI,
+TGUI_BagContent.UpdateBagContent, and TGUI_ItemList.UpdateItemDataInfo.
+Within the existing ConsumeType=1 branch, initialize the original hours local
+to -1 and call OnComputeSpaceTime only when the owned PlayerPropInfo's
+AvailabilityHour is not -1. Existing GetAvailTimeStr/localization and item
+presentation receive -1 for permanent rows; finite rental calculation is
+unchanged. Catalog consumption modes and server/SQLite data are not edited.
+
+Bytecode was parsed against UE3 ScriptSerialization.h. Each insertion adds
+39 serialized bytes / 55 VM bytes; object references expand to 8 VM bytes
+even in this x86 client. Relocated every absolute branch destination; verified
+no relative skip/context span crosses the insertion. Existing token types and
+object/property references are preserved at their relocated positions. New
+function payloads are appended and only their three export size/offset entries
+change. The original Tencent AES/LZO format and package identity are retained;
+only compressed chunks 0 and 12 need replacement.
+
+Derived output: 3,907,378 bytes, SHA256
+a92d4abcbcce8d783d531b3ff2c33f9bbcd139c891f30362e314d267c375abf9.
+Fresh AES decode, all LZO blocks and package-table validation produce a logical
+package byte-for-byte identical to the intended patched image. All script
+lengths and absolute destination boundaries pass. Focused control-flow checks
+cover owned hours -1, 0, 1, 24, 168 and 87600 in all three functions.
+These static checks do not establish Windows loader acceptance or live display.
+
+Private PH-Permanent-UI-Fix.zip contains a Python 3.12 standard-library installer
+and exact-input binary delta; no game package or delta is committed to GitHub.
+The source installer is tools/research/apply_ph_permanent_ui.py and expects
+the privately supplied patch.b85 beside it. It verifies original/output hashes,
+refuses unrelated versions, atomically replaces the installed file, preserves
+a verified backup, and supports --restore. Isolated install, repeat install,
+restore, repeat restore and wrong-version rejection passed against temporary
+copies of the uploaded source. No additional dependencies or broad suite.
+
+Next: fully close TGame.exe, extract the private ZIP, run INSTALL.cmd and select
+the INSTALLED TGameGfxUI.u. Retain PR #76 server normalization to wire -1.
+Relaunch and inspect existing permanent weapons/bags, a finite rental, then a
+new permanent purchase. Confirm no 1Hour/23290Day and purchase live refresh still
+works. Restore via --restore if package loading fails. PR #76 remains unverified
+as a complete user-visible fix until this Windows check passes.
