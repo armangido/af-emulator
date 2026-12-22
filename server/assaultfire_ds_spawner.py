@@ -31,8 +31,10 @@ import uuid
 from collections import deque
 try:
     from .assaultfire_ds_diagnostics import DiagnosticsStore, capture_pipe
+    from .linux_dedicated_server import LinuxDedicatedServer, load as load_linux_dedicated_server
 except ImportError:
     from assaultfire_ds_diagnostics import DiagnosticsStore, capture_pipe
+    from linux_dedicated_server import LinuxDedicatedServer, load as load_linux_dedicated_server
 from typing import Dict, Optional
 
 
@@ -369,6 +371,7 @@ class SpawnerConfig:
     loader_script: Path = field(default_factory=lambda: Path(__file__).resolve().parents[1] / "tools" / "server_spawner" / "AFDevLoader_v48_spawner_multi_instance.py")
     bridge_script: Path = field(default_factory=lambda: Path(__file__).resolve().parents[1] / "tools" / "bridge" / "af_ds_udp_bridge_v9_multi_peer_latch.py")
     python_exe: str = sys.executable
+    linux_server: Optional[LinuxDedicatedServer] = None
 
     @classmethod
     def from_env(cls) -> "SpawnerConfig":
@@ -424,6 +427,7 @@ class SpawnerConfig:
             loader_script=Path(os.environ.get("AF_DS_LOADER", str(repo_root / "tools" / "server_spawner" / "AFDevLoader_v48_spawner_multi_instance.py"))).resolve(),
             bridge_script=Path(os.environ.get("AF_DS_BRIDGE", str(repo_root / "tools" / "bridge" / "af_ds_udp_bridge_v9_multi_peer_latch.py"))).resolve(),
             python_exe=os.environ.get("AF_DS_PYTHON", sys.executable),
+            linux_server=load_linux_dedicated_server(),
         )
 
 
@@ -470,6 +474,7 @@ class DSAllocation:
     room_players: set[int] = field(default_factory=set)
     match_players: set[int] = field(default_factory=set)
     round_generation: int = 0
+    linux_remote: bool = False  # served by the configured Linux server; no local process or port
 
     bridge_proc: Optional[subprocess.Popen] = field(default=None, repr=False, compare=False)
     bridge_log_handle: object = field(default=None, repr=False, compare=False)
@@ -953,10 +958,15 @@ class DedicatedServerSpawner:
                     f"with fresh slot={slot} public={allocation.public_host}:{allocation.public_port} "
                     f"afdev={allocation.target_host}:{allocation.target_port}"
                 )
-            if allocation.state in ("ARMED", "STARTING", "READY") and allocation.bridge_proc is not None:
+            if allocation.state in ("ARMED", "STARTING", "READY") and (
+                allocation.bridge_proc is not None or allocation.linux_remote
+            ):
                 return allocation
             if allocation.state == "FAILED":
                 raise DSStartupError(allocation.last_error or "bridge/AFDEV startup failed")
+            linux = self.config.linux_server
+            if linux is not None and linux.serves(allocation.map_name):
+                return self._use_linux_server_locked(allocation, linux)
             if not self.config.bridge_script.is_file():
                 raise DSStartupError(f"missing bridge: {self.config.bridge_script}")
             if not self.config.loader_script.is_file():
@@ -1110,6 +1120,23 @@ class DedicatedServerSpawner:
             self._write_snapshot_locked()
         self._stop_allocation(allocation)
         raise DSStartupError(allocation.last_error)
+
+    def _use_linux_server_locked(self, allocation: DSAllocation, linux: LinuxDedicatedServer) -> DSAllocation:
+        """Advertise the running Linux server. It hosts one match, so a second room must wait."""
+        busy = next((a.room_id for a in self._allocations.values()
+                     if a is not allocation and a.linux_remote and a.state == "READY"), None)
+        if busy is not None:
+            raise DSCapacityError(f"the Linux dedicated server is already used by room {busy}")
+        allocation.linux_remote = True
+        allocation.public_host = allocation.target_host = linux.host
+        allocation.public_port = allocation.target_port = linux.port
+        allocation.armed_at = allocation.ready_at = time.time()
+        allocation.state = "READY"
+        allocation.last_error = None
+        self._write_snapshot_locked()
+        self._log(f"room={allocation.room_id} map={allocation.map_name!r} uses the Linux dedicated server; "
+                  "no bridge or AFDEV started (server reachability is not checked)")
+        return allocation
 
     # Compatibility alias: in r10 'prewarm' means bridge-arm only and never
     # starts AFDEV. The stable server no longer calls it from A10A.
@@ -1622,6 +1649,10 @@ class DedicatedServerSpawner:
         return True
 
     def _stop_allocation(self, allocation: DSAllocation) -> None:
+        if allocation.linux_remote:
+            # The Linux server is managed on its own host; there is nothing to stop here.
+            self._log(f"room={allocation.room_id} released the Linux dedicated server")
+            return
         p = self._instance_paths(allocation)
         afdev_pid = allocation.afdev_pid or self._read_pid(p["pid_file"])
         loader_pid = allocation.loader_pid or self._read_pid(p["loader_pid_file"])
@@ -1733,6 +1764,7 @@ class DedicatedServerSpawner:
             "room_players": sorted(a.room_players),
             "match_players": sorted(a.match_players),
             "round_generation": a.round_generation,
+            "linux_remote": a.linux_remote,
         }
 
     def _write_snapshot_locked(self) -> None:
