@@ -77,6 +77,26 @@ The default local slot layout uses public bridge ports beginning at UDP 65008 an
 
 For hosted matches, per-packet decode/logging is disabled by default. It decrypts and reparses every datagram and flushes a diagnostic line to the bridge log, which adds avoidable processing jitter. To temporarily restore packet traces, set `AF_DS_PACKET_DIAGNOSTICS=1` before starting the emulator server, or pass `--packet-diagnostics` when running the bridge directly.
 
+## Linux dedicated server (`linux_dedicated_server`, experimental)
+
+Rooms on chosen maps can use a Linux dedicated server that is already running, instead of AFDEV on this PC. It is off by default.
+
+1. Copy `config/linux_dedicated_server.example.json` to `config/linux_dedicated_server.json` (Git ignores this file).
+2. Set `enabled` to `true`, `host` to the Linux server's IPv4 address as the game client sees it, `port` to its UDP port, and `maps` to the
+   map package the server is running.
+3. Start the Linux server first, then the emulator.
+
+| Setting | Environment override |
+| --- | --- |
+| `enabled` | `AF_LINUX_DS_ENABLED` |
+| `host` | `AF_LINUX_DS_HOST` |
+| `port` | `AF_LINUX_DS_PORT` |
+| `maps` | `AF_LINUX_DS_MAPS` (comma separated) |
+
+Maps that are not listed keep using AFDEV. The Linux server hosts one match at a time, so a second room on it is refused. The emulator does not check
+that the server is reachable, and it does not start or stop it. The Linux server must use the same DSKey that the emulator sends in A11A.
+A client join through this path has not been tested yet.
+
 ## Validation
 
 The repository includes `tests/test_pve_ds_lifecycle.py`, `tests/test_pve_difficulty.py`, and `tests/test_pve_map_selection.py` for stock-client map propagation invariants. Live Windows validation still depends on a lawfully supplied PH client and AFDEV executable.

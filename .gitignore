@@ -1,5 +1,6 @@
 # Secrets / credentials
 launcher.config.json
+config/linux_dedicated_server.json
 launcher.config.json.tmp
 launcher.config.json.invalid.*.bak
 *.pem

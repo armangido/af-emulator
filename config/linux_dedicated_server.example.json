@@ -1,0 +1,6 @@
+{
+  "enabled": false,
+  "host": "192.0.2.10",
+  "port": 7777,
+  "maps": ["Bio-Factory_22_Main"]
+}
