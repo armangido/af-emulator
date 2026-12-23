@@ -59,10 +59,14 @@ host = ""
 port = 7777
 # true = send host as a domain name instead of an IPv4 address.
 use_domain = false
-# AES-128 key for the client's UDP link to the server, 32 hex digits. The client takes whatever
-# the lobby sends here, so it must equal the key the server uses. The Linux server
-# (af-ph-1.0.0.23-server) uses the server key built into TGame.exe (16 bytes at VA 0x01DC0DA4),
-# not zeros. Prefer key_file so the key stays out of this file.
+# Join tickets: a text shared with the Linux server (first line of its NZQQ_AFPH_LOBBY_SECRET_FILE), at least 16
+# characters. Every player then gets an own key, and nobody can join under another account. Empty = off.
+secret = ""
+# secret_file = 'server/lobby.secret'
+# TCP port on which the Linux server takes the tickets (its NZQQ_AFPH_LOBBY_PORT).
+lobby_port = 7791
+# Only without a secret: one AES-128 key for everybody, 32 hex digits. It must equal the key the server uses.
+# All zeros fits the Windows dedicated server and a Linux server with NZQQ_AFPH_OPEN_LOGIN=1.
 key = "00000000000000000000000000000000"
 # File with the 16 raw key bytes; wins over key.
 # key_file = 'server/ds.key'

@@ -102,6 +102,7 @@ dependencies = [
 name = "af-server"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "af-catalog",
  "af-config",
  "af-game",
@@ -109,6 +110,8 @@ dependencies = [
  "af-proto",
  "af-store",
  "af-tdr",
+ "getrandom",
+ "sha2",
  "thiserror",
 ]
 
