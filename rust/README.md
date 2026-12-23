@@ -149,17 +149,19 @@ When the owner presses Start, every member gets `ZN2C_NtfStartMatch` with the ad
 ```toml
 [dedicated_server]
 enabled = true
-host = "192.168.70.78"   # where the client connects; empty = [server] host
+host = "192.0.2.10"      # where the client connects; empty = [server] host
 port = 7790              # the dedicated server's UDP port (LISTEN_PORT)
-key_file = 'ds.key'      # 16 raw bytes, or key = "<32 hex digits>"
+secret = "..."           # join tickets; the same text as in the Linux server's secret file
+lobby_port = 7791        # the dedicated server's TCP port for the tickets
 ```
 
-The client encrypts its UDP link with whatever key the lobby sends (TGame.exe socket
-constructor; see `af-ph-1.0.0.23-server` `verification/afph-1.0.0.23-wire-20261223.md`). The Linux
-server (`af-ph-1.0.0.23-server`) uses the server key built into TGame.exe, the 16 bytes at
-VA `0x01DC0DA4`, so `key_file` must hold those bytes; the default all-zero key fits the Windows
-dedicated-server path of the Python server. The server runs the map it was started with; the
-room's map choice is not passed to it yet.
+The client encrypts its UDP link with whatever key the lobby sends (TGame.exe socket constructor). With a
+`secret`, `crates/af-server/src/tickets.rs` gives every player an own random key and registers it with the
+player's name, camp, experience and items on the Linux server first; the protocol is described in that file. Start and
+late join fail when the server does not confirm. A player who joins the same match again keeps the key. The clan name is not sent yet.
+Without a secret everybody gets `key` or `key_file` (all zeros by default), which fits the Windows dedicated-server path of the
+Python server and a Linux server with open login. The server runs the map it was started with; the room's map
+choice is not passed to it yet.
 
 Inferred, not read from the game: A10B is followed by A105 for the creator (Python live result),
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the

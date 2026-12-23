@@ -169,11 +169,18 @@ pub struct DedicatedServerConfig {
     /// File with the 16 raw key bytes, read at start; wins over `key`. Keeps the key out of
     /// this file.
     pub key_file: Option<PathBuf>,
+    /// Join tickets: the secret shared with the Linux server (NZQQ_AFPH_LOBBY_SECRET_FILE), at least 16
+    /// characters. Every player then gets an own key and `key`/`key_file` are not used. Empty: no tickets.
+    pub secret: String,
+    /// File with the secret in its first line; wins over `secret`.
+    pub secret_file: Option<PathBuf>,
+    /// TCP port on which the Linux server takes the tickets (NZQQ_AFPH_LOBBY_PORT).
+    pub lobby_port: u16,
 }
 
 impl Default for DedicatedServerConfig {
     fn default() -> Self {
-        Self { enabled: false, host: String::new(), port: 7777, use_domain: false, key: "0".repeat(32), key_file: None }
+        Self { enabled: false, host: String::new(), port: 7777, use_domain: false, key: "0".repeat(32), key_file: None, secret: String::new(), secret_file: None, lobby_port: 7791 }
     }
 }
 
@@ -188,6 +195,22 @@ impl DedicatedServerConfig {
             });
         }
         parse_key_hex(&self.key)
+    }
+
+    /// The secret for join tickets; `None` when they are off.
+    pub fn ticket_secret(&self) -> Result<Option<String>, ConfigError> {
+        let (key, text) = match &self.secret_file {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read { path: path.clone(), source })?;
+                ("dedicated_server.secret_file", text.lines().next().unwrap_or_default().trim().to_owned())
+            }
+            None if self.secret.is_empty() => return Ok(None),
+            None => ("dedicated_server.secret", self.secret.clone()),
+        };
+        if text.len() < 16 || text.contains(char::is_whitespace) {
+            return Err(ConfigError::Invalid { key, reason: "needs at least 16 characters and no spaces".into() });
+        }
+        Ok(Some(text))
     }
 }
 
@@ -331,6 +354,12 @@ impl ServerToml {
         if ds.key_file.is_none() {
             parse_key_hex(&ds.key)?;
         }
+        if ds.secret_file.is_none() {
+            ds.ticket_secret()?;
+        }
+        if ds.lobby_port == 0 {
+            return Err(ConfigError::Invalid { key: "dedicated_server.lobby_port", reason: "port 0".into() });
+        }
         if ds.enabled && ds.port == 0 {
             return Err(ConfigError::Invalid { key: "dedicated_server.port", reason: "port 0".into() });
         }
@@ -399,6 +428,10 @@ mod tests {
         assert_eq!(c.dedicated_server.key_bytes().unwrap(), [0; 16]);
         let c = ServerToml::parse("[dedicated_server]\nenabled = true\nhost = '192.168.1.9'\nport = 7790\nkey = '000102030405060708090a0b0c0d0e0f'\n").unwrap();
         assert_eq!(c.dedicated_server.key_bytes().unwrap()[15], 15);
+        assert_eq!(c.dedicated_server.ticket_secret().unwrap(), None);
+        let c = ServerToml::parse("[dedicated_server]\nsecret = 'a-long-enough-secret'\n").unwrap();
+        assert_eq!(c.dedicated_server.ticket_secret().unwrap().as_deref(), Some("a-long-enough-secret"));
+        assert!(ServerToml::parse("[dedicated_server]\nsecret = 'short'\n").is_err());
         assert!(ServerToml::parse("[dedicated_server]\nkey = '00'\n").is_err());
         assert!(ServerToml::parse("[dedicated_server]\nhost = 'ds.example'\n").is_err());
         assert!(ServerToml::parse("[dedicated_server]\nhost = 'ds.example'\nuse_domain = true\n").is_ok());
