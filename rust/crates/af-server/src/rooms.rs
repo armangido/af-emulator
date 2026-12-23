@@ -180,7 +180,7 @@ impl Rooms {
         self.outbox.remove(&uin).unwrap_or_default()
     }
 
-    fn push(&mut self, uin: u32, f: AppFrame) {
+    pub(crate) fn push(&mut self, uin: u32, f: AppFrame) {
         self.outbox.entry(uin).or_default().push(f);
     }
 
@@ -254,8 +254,14 @@ impl ZoneService {
         Some(GameServerInfo { ip, port: ds.port, ds_key: key, domain: if ds.use_domain { host } else { String::new() }, use_domain: ds.use_domain })
     }
 
+    /// A zone connection for `uin` is up.
+    pub fn on_connect(&mut self, uin: u32) {
+        self.online.insert(uin);
+    }
+
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
+        self.online.remove(&uin);
         if let Err(e) = self.rooms.leave(uin, 0) {
             eprintln!("[af-server] uin {uin}: leaving room on disconnect failed: {e}");
         }

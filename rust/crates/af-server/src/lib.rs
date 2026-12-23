@@ -5,6 +5,7 @@
 //! decrypted frames and encrypts what it returns.
 
 pub mod boot;
+pub mod clans;
 pub mod lobby;
 pub mod net;
 pub mod rooms;
@@ -49,6 +50,8 @@ pub struct ZoneService {
     pub clock: fn() -> i64,
     /// Match rooms on this zone.
     pub rooms: rooms::Rooms,
+    /// UINs with a live zone connection.
+    pub online: std::collections::HashSet<u32>,
 }
 
 fn system_now() -> i64 {
@@ -72,10 +75,10 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default() }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default() }
     }
 
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         (self.clock)()
     }
 

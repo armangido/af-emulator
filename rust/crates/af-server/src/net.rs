@@ -356,6 +356,7 @@ fn handle_tgame(mut s: TcpStream, peer: SocketAddr, svc: Service, shared: &Share
                     send_frames(&mut s, &conn, &frames)?;
                     if svc == Service::Zone {
                         guard.uin = Some(uin);
+                        shared.zone().on_connect(uin);
                     }
                     client = Some(c);
                 }
