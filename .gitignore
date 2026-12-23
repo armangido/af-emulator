@@ -70,3 +70,6 @@ __pycache__/
 *.user
 .DS_Store
 Thumbs.db
+
+# Rust build output
+rust/target/
