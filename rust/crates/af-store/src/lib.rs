@@ -9,7 +9,9 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod clan;
+pub mod friend;
 pub use clan::{Clan, ClanMember, ClanRequest};
+pub use friend::Contact;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -116,6 +118,7 @@ impl Store {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(clan::CLAN_SCHEMA)?;
+        conn.execute_batch(friend::FRIEND_SCHEMA)?;
         Ok(Self { conn })
     }
 

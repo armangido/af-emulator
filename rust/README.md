@@ -188,6 +188,27 @@ dismissal, new clans hold 50 players and recruit with approval, and which side o
 Not yet: badges for sale, clan matches and team groups, clan warehouse, merging, renaming, safe
 code and mail changes, prayer and contribution.
 
+## Friends
+
+The game's own files call friends "SNS". The 46 layouts in `crates/af-proto/src/friend.rs` are
+generated from `proto_c2zn.tdr` the same way as the clan ones. Result codes come from the game's
+UnrealScript (`TGOnlineClient`, `GfxMovie_AddFriend`, `GfxMovie_GeneralPlayerList`,
+`TGUI_FriendList`).
+
+Handled (`crates/af-server/src/friends.rs`): the friend list, blacklist and groups at login (A323
+plus names in A340), friend status, add by number or nickname, accept or refuse, delete,
+blacklist add and remove, find a player, friend groups (add, rename, delete, move a friend),
+privacy flags, inviting a friend to your room and their answer, inviting idle players, following
+a friend (A317, then A120 into the room), player experience lookups and the online player list.
+Friends get a notice when you log in or out. Stored in `rs_friend`, `rs_enemy`,
+`rs_friend_group` and `rs_sns_privacy`.
+
+Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offline, 1 online,
+2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
+`InviteeUin` of A14C.
+
+Not yet: gift requests to friends, friend messages, closeness and ratings, QQ friends, friend cards.
+
 ## Next milestones
 
 1. Pass the room's map and players to the dedicated server, match results.

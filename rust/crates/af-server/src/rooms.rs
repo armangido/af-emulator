@@ -256,12 +256,20 @@ impl ZoneService {
 
     /// A zone connection for `uin` is up.
     pub fn on_connect(&mut self, uin: u32) {
-        self.online.insert(uin);
+        if self.online.insert(uin)
+            && let Err(e) = self.announce_presence(uin, af_proto::friend::EFST_LOGIN)
+        {
+            eprintln!("[af-server] uin {uin}: telling friends about the login failed: {e}");
+        }
     }
 
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
-        self.online.remove(&uin);
+        if self.online.remove(&uin)
+            && let Err(e) = self.announce_presence(uin, af_proto::friend::EFST_LOGOUT)
+        {
+            eprintln!("[af-server] uin {uin}: telling friends about the logout failed: {e}");
+        }
         if let Err(e) = self.rooms.leave(uin, 0) {
             eprintln!("[af-server] uin {uin}: leaving room on disconnect failed: {e}");
         }
@@ -456,20 +464,27 @@ impl ZoneService {
     }
 
     fn enter(&mut self, uin: u32, nickname: String, id: u64, password: Option<&str>) -> Result<Vec<AppFrame>> {
-        let fail = |code: u16| -> Result<Vec<AppFrame>> { Ok(vec![ResEnterMatchRoom { result: code, room: MatchRoomInfo::default() }.frame()?]) };
+        let (mut out, result, room) = self.join_room(uin, nickname, id, password)?;
+        out.push(ResEnterMatchRoom { result, room: room.unwrap_or_default() }.frame()?);
+        Ok(out)
+    }
+
+    /// Seat `uin` in room `id` (leaving any other room first). `password` `None` skips the
+    /// password check (an invited or following player). Returns the frames for leaving the old
+    /// room, the result code and the room as the newcomer sees it.
+    pub(crate) fn join_room(&mut self, uin: u32, nickname: String, id: u64, password: Option<&str>) -> Result<(Vec<AppFrame>, u16, Option<MatchRoomInfo>)> {
         if self.rooms.room_of(uin).is_some_and(|r| r.id == id) {
-            let info = self.rooms.rooms[&id].info();
-            return Ok(vec![ResEnterMatchRoom { result: err::ZONE_SUCC, room: info }.frame()?]);
+            return Ok((Vec::new(), err::ZONE_SUCC, Some(self.rooms.rooms[&id].info())));
         }
-        let Some(room) = self.rooms.rooms.get(&id) else { return fail(room_err::BADROOMID) };
+        let Some(room) = self.rooms.rooms.get(&id) else { return Ok((Vec::new(), room_err::BADROOMID, None)) };
         if let Some(p) = password
             && !room.password.is_empty()
             && room.password != p
         {
-            return fail(if p.is_empty() { room_err::ROOM_NEED_PWD } else { room_err::ROOM_PWD_ERROR });
+            return Ok((Vec::new(), if p.is_empty() { room_err::ROOM_NEED_PWD } else { room_err::ROOM_PWD_ERROR }, None));
         }
-        let Some(seat) = room.free_seat() else { return fail(room_err::CHANNEL_ROOM_FULL) };
-        let mut out = self.leave_first(uin)?;
+        let Some(seat) = room.free_seat() else { return Ok((Vec::new(), room_err::CHANNEL_ROOM_FULL, None)) };
+        let out = self.leave_first(uin)?;
         let room = self.rooms.rooms.get_mut(&id).expect("room checked above");
         let member = Member { uin, nickname, seat, state: player::STATE_UNREADY };
         let ntf = NtfEnterMatchRoom(room.player_info(&member)).frame()?;
@@ -477,9 +492,29 @@ impl ZoneService {
         let info = room.info();
         self.rooms.by_uin.insert(uin, id);
         self.rooms.notify(id, Some(uin), &ntf);
-        eprintln!("[af-server] A103 uin={uin} entered room {id} seat {seat}");
-        out.push(ResEnterMatchRoom { result: err::ZONE_SUCC, room: info }.frame()?);
-        Ok(out)
+        eprintln!("[af-server] uin={uin} entered room {id} seat {seat}");
+        Ok((out, err::ZONE_SUCC, Some(info)))
+    }
+}
+
+/// Where a player is, for friend status and following.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RoomSpot {
+    pub room_id: u64,
+    pub display_id: i16,
+    pub mode_id: i32,
+    pub map_id: i16,
+    pub playing: bool,
+}
+
+impl Rooms {
+    pub fn spot_of(&self, uin: u32) -> Option<RoomSpot> {
+        self.room_of(uin).map(|r| RoomSpot { room_id: r.id, display_id: display_id(r.id), mode_id: r.settings.mode_id, map_id: r.settings.map_id, playing: r.playing })
+    }
+
+    /// The lobby summary of the room `uin` is in.
+    pub fn basic_of(&self, uin: u32) -> Option<BasicMatchRoomInfo> {
+        self.room_of(uin).map(Room::basic)
     }
 }
 
