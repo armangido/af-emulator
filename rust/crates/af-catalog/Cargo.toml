@@ -1,5 +1,11 @@
 [package]
 name = "af-catalog"
+description = "Reads the game's encrypted DefaultItemLibrary.ini / DefaultCommodityLibrary.ini"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+aes.workspace = true
+flate2.workspace = true
+thiserror.workspace = true

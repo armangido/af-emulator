@@ -1,0 +1,65 @@
+//! Start-up: config, protocol check against the game's metalib, catalog, database.
+
+use crate::ZoneService;
+use af_catalog::Catalog;
+use af_config::{ServerToml, VerifyMode};
+use af_store::Store;
+use af_tdr::metalib::{Metalib, PH_PROTO_C2ZN_SHA256};
+use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub enum BootError {
+    #[error(transparent)]
+    Config(#[from] af_config::ConfigError),
+    #[error("protocol check: {0}")]
+    Metalib(String),
+    #[error("{0} layout mismatch(es) against proto_c2zn.tdr; set game.verify_protocol = \"warn\" to start anyway")]
+    Mismatch(usize),
+    #[error(transparent)]
+    Catalog(#[from] af_catalog::CatalogError),
+    #[error(transparent)]
+    Store(#[from] af_store::StoreError),
+}
+
+/// What `boot` found, for the start-up banner and `af-server check`.
+#[derive(Debug, Default)]
+pub struct BootReport {
+    pub metalib_sha256: Option<String>,
+    pub metalib_pinned: bool,
+    pub structs_checked: usize,
+    pub fields_checked: usize,
+    pub macros_checked: usize,
+    pub mismatches: Vec<String>,
+    pub items: usize,
+    pub commodities: usize,
+}
+
+pub fn verify_protocol(cfg: &ServerToml, rep: &mut BootReport) -> Result<(), BootError> {
+    if cfg.game.verify_protocol == VerifyMode::Off {
+        return Ok(());
+    }
+    let path = cfg.game.proto_c2zn();
+    let lib = Metalib::open(&path).map_err(|e| BootError::Metalib(format!("{}: {e}", path.display())))?;
+    let v = af_proto::verify::verify_against(&lib);
+    rep.metalib_pinned = lib.sha256 == PH_PROTO_C2ZN_SHA256;
+    rep.metalib_sha256 = Some(lib.sha256);
+    rep.structs_checked = v.structs_checked;
+    rep.fields_checked = v.fields_checked;
+    rep.macros_checked = v.macros_checked;
+    rep.mismatches = v.problems;
+    if !rep.mismatches.is_empty() && cfg.game.verify_protocol == VerifyMode::Strict {
+        return Err(BootError::Mismatch(rep.mismatches.len()));
+    }
+    Ok(())
+}
+
+pub fn boot(config_path: &Path) -> Result<(ZoneService, BootReport), BootError> {
+    let cfg = ServerToml::load(config_path)?;
+    let mut rep = BootReport::default();
+    verify_protocol(&cfg, &mut rep)?;
+    let catalog = Catalog::load_dir(&cfg.game.config_dir())?;
+    rep.items = catalog.items.len();
+    rep.commodities = catalog.commodities.len();
+    let store = Store::open(&cfg.server.database)?;
+    Ok((ZoneService::new(cfg, catalog, store), rep))
+}

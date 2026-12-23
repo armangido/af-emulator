@@ -1,5 +1,11 @@
 [package]
 name = "af-store"
+description = "SQLite persistence, schema-compatible with the Python server's player_db.py"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+af-game.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true

@@ -1,5 +1,12 @@
 [package]
 name = "af-game"
+description = "Inventory, renew and shop rules for the Rust Assault Fire emulator"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+af-catalog.workspace = true
+af-proto.workspace = true
+af-tdr.workspace = true
+thiserror.workspace = true

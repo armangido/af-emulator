@@ -1,5 +1,22 @@
 [package]
 name = "af-server"
+description = "Rust Assault Fire PH emulator: zone inventory and shop handlers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "af-server"
+path = "src/main.rs"
+
+[dependencies]
+af-catalog.workspace = true
+af-config.workspace = true
+af-game.workspace = true
+af-proto.workspace = true
+af-store.workspace = true
+af-tdr.workspace = true
+thiserror.workspace = true
