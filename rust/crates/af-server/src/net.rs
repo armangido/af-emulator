@@ -115,6 +115,7 @@ impl Service {
 pub fn serve(shared: Arc<Shared>) -> Result<(), NetError> {
     let (bind, ports) = {
         let z = shared.zone();
+        TRACE.store(z.cfg.logging.level.eq_ignore_ascii_case("debug"), std::sync::atomic::Ordering::Relaxed);
         let n = &z.cfg.network;
         (
             z.cfg.server.bind,
@@ -338,6 +339,9 @@ fn handle_tgame(mut s: TcpStream, peer: SocketAddr, svc: Service, shared: &Share
                             continue;
                         }
                     };
+                    if trace() {
+                        eprintln!("[af-server] {} uin {} <- {:#06x} ({} bytes)", svc.label(), conn.uin(), req.frame.cmd, req.frame.body.len());
+                    }
                     let frames = match geo_reply(host, zone_port, &req) {
                         Ok(Some(f)) => Ok(vec![f]),
                         Ok(None) => match client.as_mut() {
@@ -364,8 +368,18 @@ fn handle_tgame(mut s: TcpStream, peer: SocketAddr, svc: Service, shared: &Share
     }
 }
 
+/// `[logging] level = "debug"` prints every zone/GEO message ID in and out, for live tests.
+static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn trace() -> bool {
+    TRACE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn send_frames(s: &mut TcpStream, conn: &TgameConn, frames: &[af_tdr::frame::AppFrame]) -> io::Result<()> {
     for f in frames {
+        if trace() {
+            eprintln!("[af-server] uin {} -> {:#06x} ({} bytes)", conn.uin(), f.cmd, f.body.len());
+        }
         let app = f.encode().map_err(invalid)?;
         s.write_all(&conn.seal(&app, false))?;
     }
