@@ -115,6 +115,8 @@ crates/af-server   zone and lobby handlers, TCP listeners, `af-server` CLI
 
 ## Use
 
+Step-by-step setup, including the client's TCLS config, is in the main [README](../README.md#-rust-server-new).
+
 ```sh
 cd rust
 cp server.example.toml server.toml   # set [game] root to your PH install

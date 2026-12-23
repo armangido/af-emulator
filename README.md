@@ -44,6 +44,178 @@ An unofficial **Assault Fire PH** preservation/server-emulation project.
 
 ---
 
+# 🦀 Rust server (new)
+
+The `rust/` folder holds a rewrite of the server in Rust. It reads its layouts from the game's own files and is set up with one file, `server.toml`. It does inventory, the Mall, login, channels and rooms. When a room's owner presses **Start**, the players are sent to a dedicated game server, such as the Linux one.
+
+The Python server further down still works and is still the one the one-click script starts.
+
+## R1. Install Rust
+
+Install Rust from <https://rustup.rs> (Windows: run `rustup-init.exe` and accept the defaults). Then open a new PowerShell window and check:
+
+```powershell
+cargo --version
+```
+
+## R2. Build the server
+
+From the `af-emulator` folder:
+
+```powershell
+cd rust
+cargo build --release -p af-server
+cd ..
+```
+
+The program is now at `rust\target\release\af-server.exe` (`rust/target/release/af-server` on Linux).
+
+## R3. Make your server.toml
+
+Copy the example to the `af-emulator` folder and open it in a text editor:
+
+```powershell
+copy rust\server.example.toml server.toml
+notepad server.toml
+```
+
+Every setting has a comment. The ones to look at first:
+
+| Setting | What to put |
+|---|---|
+| `[game] root` | Your Assault Fire PH folder, e.g. `'D:\AssaultFirePH'`. The server reads `TGame\TDR` and `TGame\Config` from it. |
+| `[server] host` | The address the game client should connect to. `127.0.0.1` if the game runs on the same PC; otherwise the server PC's LAN address, e.g. `192.168.1.50`. |
+| `[server] bind` | `0.0.0.0` listens on every network card. |
+| `[server] database` | Where accounts and items are kept. The default shares the Python server's database. |
+| `[server] private_key` | The `PRIVATE.PEM` that matches the client's `APClient.dat` (step R4). |
+| `[features] auto_register` | `true` creates an account the first time someone logs in with a new name. Only for a private test server. |
+| `[network]` | Ports. Leave the defaults unless you also change them in TCLS (step R7). |
+| `[dedicated_server]` | Where rooms go when the owner presses Start (step R6). |
+
+`server.toml` holds paths on your PC, so it is ignored by Git.
+
+## R4. Make the key pair
+
+The launcher encrypts the login with the public key in `TCLS\config\APClient.dat`, and the server needs the matching private key. If you already did **Step 5** of the Python guide, you have both: `server\PRIVATE.PEM` and the client's `APClient.dat`. Otherwise run Step 5 and Step 6 below once, then come back.
+
+On Linux, or anywhere with OpenSSL:
+
+```sh
+openssl genrsa -out PRIVATE.PEM 1024
+openssl rsa -in PRIVATE.PEM -pubout -out APClient.dat
+```
+
+Put `PRIVATE.PEM` where `[server] private_key` points and give `APClient.dat` to the client (step R7).
+
+> [!CAUTION]
+> Never upload or share `PRIVATE.PEM`.
+
+## R5. Check and start
+
+```powershell
+rust\target\release\af-server.exe check --config server.toml
+rust\target\release\af-server.exe serve --config server.toml
+```
+
+`check` compares every message layout with the game's `proto_c2zn.tdr`, loads the item catalogs and opens the database. Good output ends with `0 mismatch(es)` and the catalog counts. `serve` then prints one line per listener:
+
+```text
+[af-server] VERSION listening on ...:9060
+[af-server] AUTH listening on ...:8000
+[af-server] DIR listening on ...:9010
+[af-server] ROLE listening on ...:65005
+[af-server] ZONE listening on ...:65006
+```
+
+Leave that window open while you play. To add an account by hand instead of `auto_register`:
+
+```powershell
+rust\target\release\af-server.exe account-create <name> <password> --config server.toml
+```
+
+## R6. Connect rooms to a dedicated server
+
+Creating and joining rooms works without this. **Start** needs it.
+
+```toml
+[dedicated_server]
+enabled = true
+host = "192.168.1.60"   # the dedicated server's address; empty = [server] host
+port = 7790             # its UDP port (LISTEN_PORT in the Linux server's server.conf)
+key_file = 'ds.key'     # 16 raw bytes
+```
+
+The game encrypts its link to the dedicated server with the key the lobby sends, so `key_file` must hold the key that server uses. The Linux dedicated server (`af-ph-1.0.0.23-server`) uses the server key built into `TGame.exe`. This writes it from your own `TGame.exe` to `ds.key` and checks it (Python 3; change the path to your game):
+
+```sh
+python3 - "D:/AssaultFirePH/Binaries/Win32/TGame.exe" ds.key <<'PY'
+import hashlib, struct, sys
+d = open(sys.argv[1], "rb").read()
+pe = struct.unpack_from("<I", d, 0x3C)[0]
+sections, opt = struct.unpack_from("<H", d, pe + 6)[0], struct.unpack_from("<H", d, pe + 20)[0]
+rva = 0x01DC0DA4 - struct.unpack_from("<I", d, pe + 52)[0]
+for i in range(sections):
+    _, vsize, va, rsize, raw = struct.unpack_from("<8sIIII", d, pe + 24 + opt + 40 * i)
+    if va <= rva < va + max(vsize, rsize):
+        key = d[raw + rva - va:][:16]
+assert hashlib.sha256(key).hexdigest().startswith("58d4f6595cd2fb1c"), "not the PH 1.0.0.23/24 TGame.exe"
+open(sys.argv[2], "wb").write(key)
+print("wrote", sys.argv[2])
+PY
+```
+
+On Windows PowerShell, save the lines between `<<'PY'` and `PY` as `ds_key.py` and run `python ds_key.py "D:\AssaultFirePH\Binaries\Win32\TGame.exe" ds.key`.
+
+Keep `ds.key` private like `PRIVATE.PEM`. The dedicated server plays the map it was started with; the room's own map choice is not passed to it yet.
+
+## R7. Point the game client at your server (TCLS config)
+
+The launcher reads four files in `YOUR_GAME_FOLDER\TCLS\config`. You can point them at your server in one of two ways.
+
+**Same PC as the game:** keep `[server] host = "127.0.0.1"` and run **Step 7** of the Python guide below. It maps the original server names to your own PC, and you don't edit any file.
+
+**Server on another PC (or you'd rather not touch the hosts file):** edit the files.
+
+1. Close the launcher and `client.exe` completely.
+2. Back up the whole folder: copy `TCLS\config` to `TCLS\config.original`.
+3. Open each file below in Notepad and change only the `host="..."` value in the line shown to your server's address (the same as `[server] host`). Save in place; don't change the encoding.
+
+   `VersionServerConfig.xml`, line `server1`:
+
+   ```xml
+   <server1 host="192.168.1.50" />
+   ```
+
+   `APServer.xml`, line `Server1` inside `<APServer>`:
+
+   ```xml
+   <Server1 Catalog="" host="192.168.1.50" />
+   ```
+
+   `dirserver.xml`, line `Server1` inside **both** `<DirServer>` and `<RoleServer>`:
+
+   ```xml
+   <DirServer count="2" SuccessfulServerID="1" SuccessfulPort="9010">
+       <Server1 Catalog="" host="192.168.1.50" />
+   ...
+   <RoleServer count="2" SuccessfulServerID="1" SuccessfulPort="65005">
+       <Server1 Catalog="" host="192.168.1.50" />
+   ```
+
+   Leave `server2`/`Server2`, `SuccessfulServerID` and the `portlist` lines as they are. The ports there (9060, 8000, 9010, 65005) must match `[network]` in `server.toml`.
+
+4. Replace `APClient.dat` with the public key from step R4 (the old one is in your backup).
+5. If the launcher says the TCLS build doesn't accept the key, run **Step 6** of the Python guide (the TCLS check and its known patch).
+6. Start the launcher and log in. The server window prints `transport up for uin ...` when the client reaches the lobby.
+
+**To undo:** close the launcher, delete `TCLS\config`, and rename `TCLS\config.original` back to `TCLS\config`.
+
+---
+
+# 🐍 Python server
+
+Everything below is the setup guide for the older Python server.
+
 # 🟢 I just want to play. What do I do?
 
 ## Easiest way — use the one-click script
