@@ -76,7 +76,7 @@ Differences from the Python server that come from the binary data:
   `2 × 876000` (and the metalib's `-1`) land in the past and timed weapons (`ConsumeType = 1` in
   the item library, e.g. QBS09) showed "1Hour". Read from the decrypted `TGameGfxUI.u`
   (`TGUI_ItemList.UpdateItemDataInfo` → `GetAvailTimeStr(OnComputeSpaceTime(...))`) and the native
-  `OnComputeSpaceTime`/`CalcTimeExpire` in TGame.exe; confirmed live.
+  `OnComputeSpaceTime`/`CalcTimeExpire` in TGame.exe.
 * `0xC119`/`0xC11A` is `DailyNoticeRSC` (Python called it current online time); the four zero
   bytes both send are `Count = 0`. The real online-time pair is `0xC111`/`0xC112`.
 
