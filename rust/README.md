@@ -134,7 +134,36 @@ scripted session for a fresh in-memory player: take off and re-equip the starter
 backpacks, buy a GP durability weapon, wear it down, repair it, buy an MP time-limited weapon,
 extend it, then drop the first weapon.
 
+## Rooms and the dedicated server
+
+Channel switch (A12E/A12F), room list, create, enter, leave, camp, ready, settings, start, late
+join and quit are in `crates/af-server/src/rooms.rs`; every layout and ID is read from PH's
+`proto_c2zn.tdr` (`check` covers them). The client waits for the A12F answer before it shows the
+room list, which is why entering a channel used to hang.
+
+When the owner presses Start, every member gets `ZN2C_NtfStartMatch` with the address in
+`[dedicated_server]`:
+
+```toml
+[dedicated_server]
+enabled = true
+host = "192.168.70.78"   # where the client connects; empty = [server] host
+port = 7790              # the dedicated server's UDP port (LISTEN_PORT)
+key_file = 'ds.key'      # 16 raw bytes, or key = "<32 hex digits>"
+```
+
+The client encrypts its UDP link with whatever key the lobby sends (TGame.exe socket
+constructor; see `af-ph-1.0.0.23-server` `verification/afph-1.0.0.23-wire-20261223.md`). The Linux
+server (`af-ph-1.0.0.23-server`) uses the server key built into TGame.exe, the 16 bytes at
+VA `0x01DC0DA4`, so `key_file` must hold those bytes; the default all-zero key fits the Windows
+dedicated-server path of the Python server. The server runs the map it was started with; the
+room's map choice is not passed to it yet.
+
+Inferred, not read from the game: A10B is followed by A105 for the creator (Python live result),
+camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
+`EPlayerState_*` value.
+
 ## Next milestones
 
-1. Rooms, matches and the dedicated-server hand-off.
+1. Pass the room's map and players to the dedicated server, match results.
 2. Friends, clans, nickname change, development web, then retire `server/`.
