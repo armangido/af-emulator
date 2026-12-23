@@ -1,0 +1,314 @@
+//! Item and commodity catalogs read straight from the game install.
+//!
+//! `TGame/Config/DefaultItemLibrary.ini` and `DefaultCommodityLibrary.ini` ship encrypted:
+//! a 4-byte `F3 F3 F3 F3` magic, then AES-128-ECB over `u32 LE length | zlib stream`.
+//! The key and format come from `tools/patches/repair_item_icon_catalog.py`, and were
+//! re-checked on the owner's Linux server copy of the PH client (decrypts to 563 items and
+//! 424 commodities).
+//!
+//! The plaintext is UE3 config: `RawItemDatas=(Key = Value, ...)` per line. Values are GBK;
+//! only ASCII structure is parsed, which is safe because GBK trail bytes never collide with
+//! `"`, `,`, `(` or `)`.
+
+pub mod ue3;
+
+use aes::Aes128;
+use aes::cipher::{BlockCipherDecrypt, KeyInit};
+use flate2::read::ZlibDecoder;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
+use thiserror::Error;
+
+pub const CATALOG_MAGIC: [u8; 4] = [0xF3; 4];
+pub const CATALOG_AES_KEY: [u8; 16] = [0x54, 0x47, 0x41, 0x4d, 0x45, 0x1f, 0xe9, 0x2c, 0x9a, 0x97, 0x1a, 0x0c, 0xd1, 0xf6, 0x10, 0xfb];
+
+#[derive(Debug, Error)]
+pub enum CatalogError {
+    #[error("cannot read {path}: {source}")]
+    Io { path: String, source: std::io::Error },
+    #[error("{0}: not an encrypted PH catalog")]
+    Format(String),
+    #[error("{0}: decompression failed")]
+    Inflate(String),
+    #[error("{file}: row {row}: {detail}")]
+    Row { file: String, row: usize, detail: String },
+}
+
+/// Decrypt one encrypted catalog file into its UE3 plaintext.
+pub fn decrypt(blob: &[u8], label: &str) -> Result<Vec<u8>, CatalogError> {
+    if blob.len() < 20 || blob[..4] != CATALOG_MAGIC || !(blob.len() - 4).is_multiple_of(16) {
+        return Err(CatalogError::Format(label.into()));
+    }
+    let cipher = Aes128::new(&CATALOG_AES_KEY.into());
+    let mut payload = blob[4..].to_vec();
+    for chunk in payload.as_chunks_mut::<16>().0 {
+        let mut b = aes::Block::from(*chunk);
+        cipher.decrypt_block(&mut b);
+        chunk.copy_from_slice(&b);
+    }
+    let expected = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+    let mut out = Vec::with_capacity(expected);
+    ZlibDecoder::new(&payload[4..]).read_to_end(&mut out).map_err(|_| CatalogError::Inflate(label.into()))?;
+    if out.len() != expected {
+        return Err(CatalogError::Format(format!("{label}: length {} != header {expected}", out.len())));
+    }
+    Ok(out)
+}
+
+/// `RawItemDatas` row. Only fields the server uses are typed; the rest stay in `extra`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Item {
+    pub id: i32,
+    pub name: String,
+    /// Default slot (`EPropLocationType`): 0..3 weapons, 10/11 roles, 12 bag, -1 component.
+    pub location: i32,
+    /// 0 weapon, 1 character/appearance, 2 bag/function item ...
+    pub main_show_type: i32,
+    /// `ERENEWCOSTTYPE`: 1 TP time, 2 GP durability, 3 TP durability, 4 MP time.
+    pub repair_type: i32,
+    /// GP/TP repair price for durability items; the renewal commodity ID for time items.
+    pub repair_price: i32,
+    pub repair_price1: i32,
+    pub durable_max: i32,
+    pub can_unequip: bool,
+    pub droppable: bool,
+    pub default_item: bool,
+    pub stack_num: i32,
+    pub equip_level: i32,
+    pub consume_type: i32,
+}
+
+/// Currency a commodity is sold in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Currency {
+    /// TP on the wire, AP in the PH client.
+    Tp,
+    Gp,
+    Mp,
+}
+
+impl Currency {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "TP" => Some(Self::Tp),
+            "GP" => Some(Self::Gp),
+            "MP" => Some(Self::Mp),
+            _ => None,
+        }
+    }
+}
+
+/// `RawCommodityDatas` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commodity {
+    pub id: i32,
+    pub name: String,
+    pub currency: Currency,
+    /// One price per price index.
+    pub prices: Vec<i32>,
+    /// Validity hours per price index; -1 = permanent.
+    pub periods: Vec<i32>,
+    pub item_ids: Vec<i32>,
+    pub item_location: i32,
+    pub buy_grade: i32,
+    pub buy_limited_num: i32,
+    pub sale_tag: i32,
+    pub on_sale_date: i32,
+    pub recall_date: i32,
+    pub stack_prop: bool,
+}
+
+impl Commodity {
+    pub fn price(&self, index: usize) -> Option<i32> {
+        self.prices.get(index).copied()
+    }
+    pub fn period(&self, index: usize) -> Option<i32> {
+        self.periods.get(index).copied()
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Catalog {
+    pub items: BTreeMap<i32, Item>,
+    pub commodities: BTreeMap<i32, Commodity>,
+}
+
+impl Catalog {
+    /// Load both libraries from `<game>/TGame/Config`.
+    pub fn load_dir(dir: &Path) -> Result<Self, CatalogError> {
+        let read = |name: &str| {
+            let p = dir.join(name);
+            std::fs::read(&p).map_err(|source| CatalogError::Io { path: p.display().to_string(), source })
+        };
+        let items = decrypt(&read("DefaultItemLibrary.ini")?, "DefaultItemLibrary.ini")?;
+        let comms = decrypt(&read("DefaultCommodityLibrary.ini")?, "DefaultCommodityLibrary.ini")?;
+        Self::from_plaintext(&items, &comms)
+    }
+
+    pub fn from_plaintext(items: &[u8], commodities: &[u8]) -> Result<Self, CatalogError> {
+        let mut cat = Catalog::default();
+        for (row_no, row) in ue3::rows(items, b"RawItemDatas").enumerate() {
+            let m = ue3::fields(row);
+            let Some(id) = ue3::int(&m, "nItemID") else { continue };
+            let item = Item {
+                id,
+                name: ue3::text(&m, "ItemName"),
+                location: ue3::int(&m, "Location").unwrap_or(-1),
+                main_show_type: ue3::int(&m, "MainShowType").unwrap_or(-1),
+                repair_type: ue3::int(&m, "RepairType").unwrap_or(0),
+                repair_price: ue3::int(&m, "nRepairPrice").unwrap_or(0),
+                repair_price1: ue3::int(&m, "nRepairPrice1").unwrap_or(0),
+                durable_max: ue3::int(&m, "DurableMax").unwrap_or(0),
+                can_unequip: ue3::boolean(&m, "bCanUnequip").unwrap_or(true),
+                droppable: ue3::boolean(&m, "bDroppable").unwrap_or(false),
+                default_item: ue3::boolean(&m, "bDefaultItem").unwrap_or(false),
+                stack_num: ue3::int(&m, "StackNum").unwrap_or(0),
+                equip_level: ue3::int(&m, "EquipLevel").unwrap_or(0),
+                consume_type: ue3::int(&m, "ConsumeType").unwrap_or(0),
+            };
+            if cat.items.insert(id, item).is_some() {
+                return Err(CatalogError::Row { file: "DefaultItemLibrary.ini".into(), row: row_no, detail: format!("duplicate item {id}") });
+            }
+        }
+        for (row_no, row) in ue3::rows(commodities, b"RawCommodityDatas").enumerate() {
+            let m = ue3::fields(row);
+            let Some(id) = ue3::int(&m, "nCommodityID") else { continue };
+            let bad = |detail: String| CatalogError::Row { file: "DefaultCommodityLibrary.ini".into(), row: row_no, detail };
+            let currency = Currency::parse(&ue3::text(&m, "sCommodityType")).ok_or_else(|| bad(format!("commodity {id}: unknown currency")))?;
+            let c = Commodity {
+                id,
+                name: ue3::text(&m, "sItemName").trim().to_string(),
+                currency,
+                prices: ue3::int_list(&m, "nPriceArray"),
+                periods: ue3::int_list(&m, "nAvailPreiodArray"),
+                item_ids: ue3::int_list(&m, "nItemIDArray"),
+                item_location: ue3::int(&m, "nItemLocation").unwrap_or(-1),
+                buy_grade: ue3::int(&m, "nBuyGrade").unwrap_or(0),
+                buy_limited_num: ue3::int(&m, "nBuyLimitedNum").unwrap_or(0),
+                sale_tag: ue3::int(&m, "nSaleTag").unwrap_or(0),
+                on_sale_date: ue3::int(&m, "ItemOnSaleDate").unwrap_or(0),
+                recall_date: ue3::int(&m, "ItemRecallDate").unwrap_or(0),
+                stack_prop: ue3::boolean(&m, "bStackProp").unwrap_or(false),
+            };
+            if cat.commodities.insert(id, c).is_some() {
+                return Err(bad(format!("duplicate commodity {id}")));
+            }
+        }
+        Ok(cat)
+    }
+
+    pub fn item(&self, id: i32) -> Option<&Item> {
+        self.items.get(&id)
+    }
+
+    pub fn commodity(&self, id: i32) -> Option<&Commodity> {
+        self.commodities.get(&id)
+    }
+
+    pub fn is_role(&self, item_id: i32) -> bool {
+        self.role_slot(item_id).is_some()
+    }
+
+    /// Role1 (10) or Role2 (11) for character roots.
+    pub fn role_slot(&self, item_id: i32) -> Option<i8> {
+        match self.item(item_id)?.location {
+            10 => Some(10),
+            11 => Some(11),
+            _ => None,
+        }
+    }
+
+    /// Backpacks: catalog location Bag (12) with MainShowType 2.
+    pub fn is_bag(&self, item_id: i32) -> bool {
+        self.item(item_id).is_some_and(|i| i.location == 12 && i.main_show_type == 2)
+    }
+
+    /// Character accessories: MainShowType 1 with a character socket (0/1/2/7).
+    /// The same socket numbers inside a backpack are weapon slots, so the show type decides.
+    pub fn accessory_slot(&self, item_id: i32) -> Option<i8> {
+        let i = self.item(item_id)?;
+        (i.main_show_type == 1 && matches!(i.location, 0 | 1 | 2 | 7)).then_some(i.location as i8)
+    }
+
+    /// Bundle items that are character components (catalog location -1 under a role root).
+    pub fn is_component(&self, item_id: i32) -> bool {
+        self.item(item_id).is_some_and(|i| i.location == -1)
+    }
+
+    /// Order-independent hash of the parsed catalog, used for ZN2C_ResShopConfHash.
+    pub fn content_hash(&self) -> u32 {
+        // FNV-1a over commodity ids, prices and periods.
+        let mut h: u32 = 0x811C_9DC5;
+        let mut eat = |v: i32| {
+            for b in v.to_le_bytes() {
+                h ^= u32::from(b);
+                h = h.wrapping_mul(0x0100_0193);
+            }
+        };
+        for c in self.commodities.values() {
+            eat(c.id);
+            c.prices.iter().for_each(|p| eat(*p));
+            c.periods.iter().for_each(|p| eat(*p));
+        }
+        h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ITEMS: &[u8] = b"[UTGame.TGFPSItemLibrary]\r\n\
+RawItemDatas=(ItemName = \"M4A1\",nItemID = 100001,nRepairPrice = 11250,nRepairPrice1 = 0,bDefaultItem = false,bDroppable = true,Location = 0,ConsumeType = 2,RepairType = 2,DurableMax = 2160,MainShowType = 0,StackNum = 0,bCanUnequip = true,EquipLevel = 0)\r\n\
+RawItemDatas=(ItemName = \"AK47Rail\",nItemID = 100002,nRepairPrice = 200002,Location = 0,RepairType = 4,DurableMax = 0,MainShowType = 0,bCanUnequip = true)\r\n\
+RawItemDatas=(ItemName = \"Bag1\",nItemID = 100026,Location = 12,MainShowType = 2,bCanUnequip = false)\r\n\
+RawItemDatas=(ItemName = \"Sofia\",nItemID = 100600,Location = 10,MainShowType = 1)\r\n\
+RawItemDatas=(ItemName = \"Hair\",nItemID = 100602,Location = 0,MainShowType = 1)\r\n\
+RawItemDatas=(ItemName = \"Hand\",nItemID = 300121,Location = -1,bHidden = true)\r\n";
+
+    const COMMS: &[u8] = b"[UTGame.TGFPSCommodityLibrary]\r\nMPToNZExchangeRate = 0\r\n\
+RawCommodityDatas=(nCommodityID=200001, IconID=3000001, sItemName=\"M4A1 [AF]\", sCommodityType=\"GP\", nPriceArray=(18750), nAvailPreiodArray=(-1), nItemIDArray=(100001), nItemLocation=0, bGiveAndAskable=(true,false), sItemDescription=\"a, (b)\")\r\n\
+RawCommodityDatas=(nCommodityID=200002, sItemName=\"AK47-R \", sCommodityType=\"MP\", nPriceArray=(750,1500,4500), nAvailPreiodArray=(72,168,720), nItemIDArray=(100002))\r\n";
+
+    #[test]
+    fn parses_items_and_commodities() {
+        let c = Catalog::from_plaintext(ITEMS, COMMS).unwrap();
+        assert_eq!(c.items.len(), 6);
+        let m4 = c.item(100001).unwrap();
+        assert_eq!((m4.repair_type, m4.repair_price, m4.durable_max), (2, 11250, 2160));
+        assert!(c.is_bag(100026));
+        assert_eq!(c.role_slot(100600), Some(10));
+        assert_eq!(c.accessory_slot(100602), Some(0));
+        assert_eq!(c.accessory_slot(100001), None);
+        assert!(c.is_component(300121));
+        let ak = c.commodity(200002).unwrap();
+        assert_eq!(ak.currency, Currency::Mp);
+        assert_eq!(ak.prices, vec![750, 1500, 4500]);
+        assert_eq!(ak.periods, vec![72, 168, 720]);
+        assert_eq!(ak.name, "AK47-R");
+        assert_eq!(c.commodity(200001).unwrap().periods, vec![-1]);
+    }
+
+    #[test]
+    fn decrypt_roundtrip() {
+        use aes::cipher::BlockCipherEncrypt;
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write;
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+        z.write_all(ITEMS).unwrap();
+        let mut payload = (ITEMS.len() as u32).to_le_bytes().to_vec();
+        payload.extend(z.finish().unwrap());
+        payload.resize(payload.len().next_multiple_of(16), 0);
+        let cipher = Aes128::new(&CATALOG_AES_KEY.into());
+        for chunk in payload.as_chunks_mut::<16>().0 {
+            let mut b = aes::Block::from(*chunk);
+            cipher.encrypt_block(&mut b);
+            chunk.copy_from_slice(&b);
+        }
+        let mut blob = CATALOG_MAGIC.to_vec();
+        blob.extend(payload);
+        assert_eq!(decrypt(&blob, "t").unwrap(), ITEMS);
+        assert!(decrypt(&blob[1..], "t").is_err());
+    }
+}

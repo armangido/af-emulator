@@ -67,3 +67,24 @@ jobs:
 
       - name: Run test suite
         run: python -m pytest -v tests
+
+  rust:
+    name: Rust rewrite (rust/)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Update stable toolchain
+        run: rustup update stable && rustup default stable && rustup component add clippy
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings

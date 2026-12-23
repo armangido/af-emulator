@@ -1,0 +1,171 @@
+# af-server (Rust rewrite)
+
+This folder is the Rust rewrite of the Python emulator in `server/`. It is being built in
+milestones; the Python server stays in place until the Rust one reaches parity.
+
+**Milestone 1: inventory and shop.** Equip, take off, drop, item expiry, durability repair,
+time extension and Mall purchases, persisted in the same SQLite database the Python server uses.
+
+**Milestone 2: login and the game connection.** `af-server serve` runs every listener the client
+talks to: VERSION (9060), AUTH/APAccount (8000), DIR (9010), ROLE (65005: the launcher's TACC role
+query and TGame's zone list) and ZONE (65006). A client logs in, creates its character name the
+first time, gets its profile, inventory and wallet, and then reaches the inventory and shop
+handlers. A TGame restart within the session lifetime reconnects without logging in again.
+Accounts and sessions use the Python server's tables, so the two servers can share a database.
+Rooms, matches, friends and clans are not ported yet; their commands are logged and ignored.
+
+## Source of truth
+
+Behaviour is taken from the game's own files, not guessed:
+
+| What | Where it comes from |
+|---|---|
+| Message layouts (field order, widths, capacities, refer counts) | `TGame/TDR/proto_c2zn.tdr`, read at start-up by `af-tdr::metalib` and compared field by field (`game.verify_protocol`) |
+| Command IDs, result codes, enums | the same file's macro table (`af-proto/src/ids.rs`, also checked at start-up) |
+| Item slots, repair type/price, durability, can-unequip, droppable | `TGame/Config/DefaultItemLibrary.ini` (AES-128-ECB + zlib), read by `af-catalog` |
+| Prices, validity periods, bundles, currency | `TGame/Config/DefaultCommodityLibrary.ini` |
+| Zone list (GEO) layouts | `TGame/TDR/proto_c2geo.tdr`, checked the same way |
+| Connection layer: TPDU base, AUTH/SYN/SYNACK/CHGSKEY/IDENT/RELAY extensions, AP ticket auth | the tconnd metalib compiled into PH's own `Binaries/Win32/ProtocalHandler.dll` (see below) |
+| Launcher role query (TACC) and server list (DIR) | PH's own `TCLS/config/tacc_client_protocol.tdr`, `tacc_2_1.dll` and `DirInfo3_0.dll` |
+| AUTH handshake (DH group, AP cipher), TPDU mode-3 cipher | the code in PH's own `TCLS/Tenio/TCLS.dll`, `ProtocalHandler.dll` and `tacc_2_1.dll` (see below) |
+| Wire framing, GID projection, PropInfo display rules, login order, A001 `0x0401` | live-verified Python code paths, cited in each module |
+
+Checked on the owner's Linux server copy of the PH client (`proto_c2zn.tdr` SHA-256
+`712d4eeb…58d2`, `proto_c2geo.tdr` `92476cbf…0f22`): 54 structs, 257 fields and 107 macros,
+zero mismatches.
+
+### Connection layer, checked against PH's own Tencent files
+
+The Linux server's PH copy has `TGame.exe` but not its `TCLS` folder. PH's own connection files
+were taken from the owner's full Windows copy of the client (whose
+`TGame.exe.bak` is byte-identical to the Linux `TGame.exe`, SHA-256 `e73defdb…0ede3`) and
+compared with the Ni Zhan copies the first version of this layer was read from:
+
+| PH file (SHA-256) | Compared with Ni Zhan | Result |
+|---|---|---|
+| `TCLS/config/tacc_client_protocol.tdr` (`141130db…6b9d`) | TACC metalib in Ni Zhan's `tacc_2_1.dll` | byte-identical |
+| `DirInfo3_0.dll` (`7fa52c54…42dd`) metalib | Ni Zhan `DirInfo3_0.dll` metalib | byte-identical |
+| `tacc_2_1.dll` (`1019623b…6899`) old-base TPDU metalib | Ni Zhan `tacc_2_1.dll` | byte-identical |
+| `ProtocalHandler.dll` (`36188914…7ee9`) tconnd metalib | Ni Zhan `ProtocalHandler.dll` | same except `TQQ_UNIFIED_MAX_SIGN_LEN` 1024 vs 256 (QQ unified auth only; the server takes AP auth) |
+| `TCLS/Tenio/TCLS.dll` (`3ff351e0…8d56`) DH-key and AP AES functions | Ni Zhan `TCLS.dll` | same DH prime; 163 + 145 instructions identical after address normalisation |
+| `ProtocalHandler.dll`, `tacc_2_1.dll` mode-3 AES functions | Ni Zhan builds | 157 + 157 instructions identical |
+
+So no wire format or cipher changed; the Rust code stands as written. The four ciphers (AP, TPDU
+mode 3 and 4, QQ TEA) were also cross-checked against the Python implementation in both
+directions. PH's version-server metalib (`ver_30.dll`) has an older `ClientCommCfg` than Ni
+Zhan's, but the server's VERSION reply only echoes the client's 65-byte request, so it is not
+affected.
+
+Differences from the Python server that come from the binary data:
+
+* Shop failure codes are `0x02xx` (`SHOP_ERR_FAIL = 0x200`, `NOTENOUGHMONEY = 0x20C`, …). Python
+  sends `0x82xx`.
+* `EUpdatePropertyType_BUY` is 2. Python sends 8, which is `ADDAVAILD` in the metalib.
+* `ID_ZN2C_NTF_PROPOPERATION` is `0xA00B`. Python sends the equip echo as `0xA00A`
+  (`UpdatePlayerProperty`). `inventory.prop_operation_notify = "legacy-a00a"` restores the old
+  behaviour for side-by-side live testing.
+* Weapon durability comes from `DurableMax` (e.g. M4A1 2160). Python stored 100.
+* `bCanUnequip = false` blocks take-off and `bDroppable = false` blocks drop.
+* Repair (`0xA50B`) and time extension (`0xA509`) are new; Python had neither.
+* Season-time replies (`0xF125`/`0xF127`) are six `i32` with no Result field. Python put a
+  `u16` Result first, shifting every field by two bytes.
+* `0xA357`/`0xA358` is `DetailedMainChnlList`, not a channel ping. The Rust server answers with
+  Result and zero rows; Python sent Result and an empty string.
+* Permanent props depend on the item library's `ConsumeType`. The client shows a duration only
+  through `GetAvailTimeStr(hours)` (decrypted `UTGame.u`): `-1` is "Permanent", anything `<= 0`
+  is "1Hour", otherwise days or hours. Timed items (`ConsumeType = 1`, e.g. QBS09) pass
+  `OnComputeSpaceTime(now, ObtainTime + AvailbilityHour × 3600 − 1)`, computed in 32-bit seconds
+  and never -1, so they can't read "Permanent"; permanent timed props go out as 596523 hours (the
+  largest that fits, shown as 24856Day; confirmed live). Python's `2 × 876000` overflowed and
+  showed "1Hour". Other items go out as `-1`, which the PVE room panel shows as "Permanent".
+* `0xC119`/`0xC11A` is `DailyNoticeRSC` (Python called it current online time); the four zero
+  bytes both send are `Count = 0`. The real online-time pair is `0xC111`/`0xC112`.
+
+Still inferred, to confirm in a live session:
+
+* The repair price formula. The client computes it in the UnrealScript event
+  `GetCurrentRepairPriceValue` (encrypted `UTGame.u`); the native renew handlers in TGame.exe
+  are obfuscated. The server charges `ceil(nRepairPrice × missing / DurableMax)`.
+* Whether the client needs the `A00A` follow-up after `A50C`/`A50A` (sent, with `OpType = MOD`).
+* `ResDropProp.AddGP` is sent as 0.
+* A001 result `0x0401` for an account without a nickname. It is not a metalib macro. The Python
+  server's live tests found that `GfxMovie_Loading`/`TGameAction_Login` routes it to the
+  create-character screen. That routing lives in the script packages, which are encrypted in PH
+  (no UE3 package tag; the `.int` files are encrypted too), and the native handler
+  `UTGOnlineClient::HandleMessage_Response_Login` sits in TGame.exe's obfuscated `.xdat1`
+  section, so neither could be read statically yet.
+* The login publish order (A005 without role, A006, A005 with role, A00A, FF13, only after FF05)
+  and the first-character order (A003 and A005, A006 only after A146/A147). TGame.exe confirms
+  native handlers for each of these messages (login, CheckNickName, CreateAccount,
+  ChangeLoginRole, NtfPlayerInfo, ZoneHints, channel lists, online time, daily notice, season
+  times), but not the order it needs them in.
+
+## Layout
+
+```
+crates/af-tdr      TDR codec, zone app frames, read-only proto_c2zn.tdr reader
+crates/af-proto    message structs + IDs, verified against the metalib
+crates/af-config   server.toml
+crates/af-catalog  encrypted item/commodity library reader
+crates/af-game     player state, inventory, renew, shop rules (pure logic)
+crates/af-store    SQLite, schema-compatible with server/player_db.py
+crates/af-net      login and connection: AUTH/AP, DIR, TACC role query, TPDU, ciphers, sessions
+crates/af-server   zone and lobby handlers, TCP listeners, `af-server` CLI
+```
+
+## Use
+
+Step-by-step setup, including the client's TCLS config, is in the main [README](../README.md#-rust-server-new).
+
+```sh
+cd rust
+cp server.example.toml server.toml   # set [game] root to your PH install
+cargo test --workspace
+cargo run --release -p af-server -- check   --config server.toml
+cargo run --release -p af-server -- dry-run --config server.toml
+cargo run --release -p af-server -- account-create <username> <password> --config server.toml
+cargo run --release -p af-server -- serve   --config server.toml
+```
+
+`serve` needs `server.private_key`, the RSA key whose public half is in the client's
+`APClient.dat` (the same `PRIVATE.PEM` the Python server uses). Logins check the `accounts` table;
+existing website registrations work unchanged.
+
+`check` verifies the protocol, loads both catalogs and opens the database. `dry-run` plays a
+scripted session for a fresh in-memory player: take off and re-equip the starter shotgun, switch
+backpacks, buy a GP durability weapon, wear it down, repair it, buy an MP time-limited weapon,
+extend it, then drop the first weapon.
+
+## Rooms and the dedicated server
+
+Channel switch (A12E/A12F), room list, create, enter, leave, camp, ready, settings, start, late
+join and quit are in `crates/af-server/src/rooms.rs`; every layout and ID is read from PH's
+`proto_c2zn.tdr` (`check` covers them). The client waits for the A12F answer before it shows the
+room list, which is why entering a channel used to hang.
+
+When the owner presses Start, every member gets `ZN2C_NtfStartMatch` with the address in
+`[dedicated_server]`:
+
+```toml
+[dedicated_server]
+enabled = true
+host = "192.168.70.78"   # where the client connects; empty = [server] host
+port = 7790              # the dedicated server's UDP port (LISTEN_PORT)
+key_file = 'ds.key'      # 16 raw bytes, or key = "<32 hex digits>"
+```
+
+The client encrypts its UDP link with whatever key the lobby sends (TGame.exe socket
+constructor; see `af-ph-1.0.0.23-server` `verification/afph-1.0.0.23-wire-20261223.md`). The Linux
+server (`af-ph-1.0.0.23-server`) uses the server key built into TGame.exe, the 16 bytes at
+VA `0x01DC0DA4`, so `key_file` must hold those bytes; the default all-zero key fits the Windows
+dedicated-server path of the Python server. The server runs the map it was started with; the
+room's map choice is not passed to it yet.
+
+Inferred, not read from the game: A10B is followed by A105 for the creator (Python live result),
+camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
+`EPlayerState_*` value.
+
+## Next milestones
+
+1. Pass the room's map and players to the dedicated server, match results.
+2. Friends, clans, nickname change, development web, then retire `server/`.

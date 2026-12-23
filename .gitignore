@@ -70,3 +70,11 @@ __pycache__/
 *.user
 .DS_Store
 Thumbs.db
+
+# Rust build output
+rust/target/
+
+# Rust server settings and keys (local paths, private)
+/server.toml
+rust/server.toml
+ds.key

@@ -1,0 +1,104 @@
+# Rust af-server settings. Copy to server.toml and edit.
+# Same shape as Ni-Zhan-Server-Emulator's server.example.toml: one table per concern,
+# every key optional, unknown keys are rejected so typos fail at start-up.
+
+[game]
+# Assault Fire PH install folder (the one that contains TGame\ and Binaries\).
+root = 'D:\AssaultFirePH'
+# Optional overrides; by default <root>\TGame\TDR and <root>\TGame\Config are used.
+# tdr_dir = 'D:\AssaultFirePH\TGame\TDR'
+# config_dir = 'D:\AssaultFirePH\TGame\Config'
+# Every inventory/shop message layout is checked against the game's own proto_c2zn.tdr.
+# "strict" refuses to start on a mismatch, "warn" logs it, "off" skips the check.
+verify_protocol = "strict"
+
+[server]
+# Address the client is told to connect to (server list, zone list, channel list).
+host = "127.0.0.1"
+# Address the listeners bind to.
+bind = "0.0.0.0"
+# Name shown in the launcher's server list.
+name = "Assault Fire Local"
+game_version = "1.0.0.24"
+# Same SQLite schema as the Python server, so existing accounts, inventories,
+# wallets and Consumer List history carry over unchanged.
+database = 'server/assaultfire_accounts.sqlite3'
+private_key = 'server/PRIVATE.PEM'
+idle_close = 45.0
+max_connections = 4096
+max_connections_per_ip = 256
+
+[network]
+version_port = 9060
+auth_port = 8000
+dir_port = 9010
+role_port = 65005
+zone_port = 65006
+ds_port_base = 65008
+
+[features]
+enable_accounts = true
+# Create an account the first time the launcher logs in with an unknown name, using the
+# password typed there. Handy on a private test server; leave off anywhere else.
+auto_register = false
+enable_mall = true
+# Repair durability items (C2ZN_ReqPropRenew 0xA50B).
+enable_renew = true
+# Extend time-limited items (C2ZN_ReqPropAddAvaildPeriod 0xA509).
+enable_add_period = true
+# Buying for another player. Off until gifting is implemented end to end.
+enable_gifts = false
+
+[dedicated_server]
+# The game server a room goes to when its owner presses Start. Creating and joining rooms works
+# without it; Start needs it.
+enabled = false
+# Address the game client connects to. Empty = [server] host.
+host = ""
+# UDP port the dedicated server listens on (its LISTEN_PORT).
+port = 7777
+# true = send host as a domain name instead of an IPv4 address.
+use_domain = false
+# AES-128 key for the client's UDP link to the server, 32 hex digits. The client takes whatever
+# the lobby sends here, so it must equal the key the server uses. The Linux server
+# (af-ph-1.0.0.23-server) uses the server key built into TGame.exe (16 bytes at VA 0x01DC0DA4),
+# not zeros. Prefer key_file so the key stays out of this file.
+key = "00000000000000000000000000000000"
+# File with the 16 raw key bytes; wins over key.
+# key_file = 'server/ds.key'
+
+[player]
+nickname = "LocalAF"
+# Wallet for a brand-new account. AP is the protocol's TP.
+starting_ap = 100000
+starting_gp = 100000
+starting_mp = 100000
+# Canonical GID owner in the shared database (Python V109_UIN). Leave as is.
+template_uin = 10001
+
+[inventory]
+# PropInfo rows per ZN2C_NtfPlayerProps packet (compiled capacity 5).
+player_props_per_packet = 5
+# Rows per ZN2C_NtfUpdatePlayerProperty packet (compiled capacity 100, PH live-tested with 5).
+update_props_per_packet = 5
+# Echo after the A009 equip response:
+#   "metalib"     = 0xA00B ZN2C_NtfPropOperation, as compiled in proto_c2zn.tdr
+#   "legacy-a00a" = 0xA00A, what the Python server sends today
+#   "none"        = A009 only
+prop_operation_notify = "metalib"
+# Validity of starter items in hours; -1 = permanent.
+starter_avail_hours = -1
+expire_check_seconds = 60
+
+[shop]
+# ZN2C_ResShopConfHash.Url; empty = the client keeps its local catalog.
+conf_url = ""
+echo_client_hash = true
+# Consumer List rows replayed at login.
+moneyflow_replay_limit = 360
+
+[logging]
+level = "info"
+path = '.logs/af-server.log'
+# "off" or "full". Full capture holds private data; never publish .logs.
+packet_capture = "off"

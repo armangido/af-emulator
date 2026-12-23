@@ -1,0 +1,9 @@
+[package]
+name = "af-proto"
+description = "PH zone protocol messages for inventory and shop, checked against proto_c2zn.tdr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+af-tdr.workspace = true
