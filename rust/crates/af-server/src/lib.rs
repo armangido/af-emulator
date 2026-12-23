@@ -8,6 +8,7 @@ pub mod boot;
 pub mod lobby;
 pub mod net;
 pub mod rooms;
+pub mod tickets;
 
 use af_catalog::Catalog;
 use af_config::{PropNotifyCmd, ServerToml};

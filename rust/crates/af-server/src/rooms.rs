@@ -18,6 +18,7 @@ use af_proto::{Message, TdrStruct};
 use af_tdr::frame::{AppFrame, ClientFrame};
 
 use crate::lobby::Client;
+use crate::tickets::{Entry, MatchTickets};
 use crate::{Result, ZoneError, ZoneService};
 
 /// Commands handled here.
@@ -61,6 +62,8 @@ pub struct Room {
     pub observer_capacity: u8,
     pub members: Vec<Member>,
     pub playing: bool,
+    /// Keys of the running match when join tickets are on.
+    pub tickets: Option<MatchTickets>,
 }
 
 impl Room {
@@ -205,6 +208,7 @@ impl Rooms {
             observer_capacity: req.observer_capacity.min(32 - req.fighter_capacity.clamp(1, 32)),
             members: vec![Member { uin: owner, nickname, seat: 0, state: player::STATE_UNREADY }],
             playing: false,
+            tickets: None,
         };
         self.by_uin.insert(owner, id);
         self.rooms.entry(id).or_insert(room)
@@ -252,6 +256,56 @@ impl ZoneService {
         let host = if ds.host.is_empty() { self.cfg.server.host.to_string() } else { ds.host.clone() };
         let ip = if ds.use_domain { 0 } else { host.parse::<Ipv4Addr>().map(wire_ip).unwrap_or(0) };
         Some(GameServerInfo { ip, port: ds.port, ds_key: key, domain: if ds.use_domain { host } else { String::new() }, use_domain: ds.use_domain })
+    }
+
+    /// `ds` for each of `uins`. With join tickets the players are registered on the dedicated server first and get their own
+    /// keys; otherwise all get the configured key. `None`: the server did not take them, so nobody may be sent.
+    fn ds_for_players(&mut self, id: u64, uins: &[u32], new_match: bool, ds: &GameServerInfo) -> Option<Vec<(u32, GameServerInfo)>> {
+        let cfg = &self.cfg.dedicated_server;
+        let secret = match cfg.ticket_secret() {
+            Ok(Some(secret)) => secret,
+            Ok(None) => return Some(uins.iter().map(|&u| (u, ds.clone())).collect()),
+            Err(e) => {
+                eprintln!("[af-server] dedicated_server: {e}");
+                return None;
+            }
+        };
+        // One Linux server runs one match, and a new match removes the tickets of the old one.
+        if self.rooms.rooms.values().any(|r| r.id != id && r.playing && r.members.iter().any(|m| m.state == player::STATE_IN_MATCH)) {
+            eprintln!("[af-server] room {id}: the dedicated server is used by another room");
+            return None;
+        }
+        let host = if cfg.host.is_empty() { self.cfg.server.host.to_string() } else { cfg.host.clone() };
+        let (port, now) = (cfg.lobby_port, (self.clock)());
+        let room = self.rooms.rooms.get_mut(&id)?;
+        let mut players = Vec::new();
+        for m in room.members.iter().filter(|m| uins.contains(&m.uin)) {
+            let state = match self.store.load_player(m.uin) {
+                Ok(state) => state,
+                Err(e) => {
+                    eprintln!("[af-server] room {id}: uin {} cannot be loaded: {e}", m.uin);
+                    return None;
+                }
+            };
+            let observer = m.seat >= i16::from(room.fighter_capacity);
+            players.push(Entry {
+                uin: m.uin,
+                name: m.nickname.clone(),
+                camp: (!observer).then(|| u8::from(room.camp_seats(1).contains(&m.seat))),
+                observer,
+                owner: m.uin == room.owner,
+                experience: state.as_ref().map_or(0, |s| s.experience),
+                items: state.map(|s| s.props.iter().filter(|p| !p.is_expired(now)).map(|p| p.item_id).collect()),
+            });
+        }
+        let mut tickets = if new_match { MatchTickets::default() } else { room.tickets.clone().unwrap_or_default() };
+        if let Err(e) = tickets.send(&host, port, &secret, &players) {
+            eprintln!("[af-server] room {id}: join tickets refused by {host}:{port}: {e}");
+            return None;
+        }
+        let out = uins.iter().map(|&u| (u, GameServerInfo { ds_key: tickets.key(u), ..ds.clone() })).collect();
+        room.tickets = Some(tickets);
+        Some(out)
     }
 
     /// Drop a disconnected player from their room.
@@ -385,6 +439,10 @@ impl ZoneService {
                     eprintln!("[af-server] A113 uin={uin}: no [dedicated_server] enabled, start refused");
                     return Ok(vec![ResStartMatch(room_err::CANNOT_FIND_DSAGENT).frame()?]);
                 };
+                let uins: Vec<u32> = self.rooms.rooms[&id].members.iter().map(|m| m.uin).collect();
+                let Some(infos) = self.ds_for_players(id, &uins, true, &ds) else {
+                    return Ok(vec![ResStartMatch(room_err::CANNOT_FIND_DSAGENT).frame()?]);
+                };
                 let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
                 room.playing = true;
                 for m in &mut room.members {
@@ -396,15 +454,21 @@ impl ZoneService {
                     ds.port,
                     room.members.len()
                 );
-                let ntf = NtfStartMatch { result: err::ZONE_SUCC, ds }.frame()?;
-                self.rooms.notify(id, Some(uin), &ntf);
-                Ok(vec![ResStartMatch(err::ZONE_SUCC).frame()?, ntf])
+                let mut out = vec![ResStartMatch(err::ZONE_SUCC).frame()?];
+                for (member, ds) in infos {
+                    let ntf = NtfStartMatch { result: err::ZONE_SUCC, ds }.frame()?;
+                    if member == uin { out.push(ntf) } else { self.rooms.push(member, ntf) }
+                }
+                Ok(out)
             }
             cmd::REQ_JOINMATCH => {
                 let playing = self.rooms.room_of(uin).is_some_and(|r| r.playing);
                 match (playing, self.ds_info()) {
                     (true, Some(ds)) => {
                         let id = self.rooms.by_uin[&uin];
+                        let Some((_, ds)) = self.ds_for_players(id, &[uin], false, &ds).and_then(|mut v| v.pop()) else {
+                            return Ok(vec![ResJoinMatch { result: room_err::CANNOT_FIND_DSAGENT, ds: GameServerInfo::default() }.frame()?]);
+                        };
                         if let Some(m) = self.rooms.rooms.get_mut(&id).and_then(|r| r.member_mut(uin)) {
                             m.state = player::STATE_IN_MATCH;
                         }
@@ -614,6 +678,38 @@ mod tests {
         let out = send(&mut z, &mut c, cmd::REQ_JOINMATCH, &ReqJoinMatch(0));
         let r = ResJoinMatch::from_bytes(&out[0].body).unwrap();
         assert_eq!((r.result, r.ds.port), (err::ZONE_SUCC, 7790));
+    }
+
+    #[test]
+    fn join_tickets_give_every_player_an_own_key() {
+        let (port, server) = crate::tickets::tests::fake_server("the-right-secret-1", 2);
+        let mut z = svc(&format!("[dedicated_server]\nenabled = true\nhost = \"127.0.0.1\"\nport = 7790\nsecret = \"the-right-secret-1\"\nlobby_port = {port}\n"));
+        let (mut a, mut b, mut c) = (player(&mut z, 10001, "Ana"), player(&mut z, 10002, "Ben"), player(&mut z, 10003, "Cy"));
+        let id = create(&mut z, &mut a);
+        send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, ..Default::default() });
+        z.rooms.take_outbox(10002);
+        let key = |f: &AppFrame| NtfStartMatch::from_bytes(&f.body).unwrap().ds.ds_key;
+        let out = send(&mut z, &mut a, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+        assert_eq!(cmds(&out), [cmd::RES_STARTMATCH, cmd::NTF_STARTMATCH]);
+        let other = z.rooms.take_outbox(10002);
+        assert_eq!(cmds(&other), [cmd::NTF_STARTMATCH]);
+        assert_ne!(key(&out[1]), key(&other[0]));
+
+        // Another room cannot take the server while the match runs.
+        create(&mut z, &mut c);
+        let refused = send(&mut z, &mut c, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+        assert_eq!(ResStartMatch::from_bytes(&refused[0].body).unwrap().0, room_err::CANNOT_FIND_DSAGENT);
+
+        // Joining the same match again keeps the key.
+        let again = send(&mut z, &mut b, cmd::REQ_JOINMATCH, &ReqJoinMatch(0));
+        assert_eq!(ResJoinMatch::from_bytes(&again[0].body).unwrap().ds.ds_key, key(&other[0]));
+        let texts = server.join().unwrap();
+        assert_eq!(texts[0].lines().count(), 3);
+        assert_eq!(texts[0].lines().next(), texts[1].lines().next());
+
+        // The server does not answer any more: nobody is sent.
+        let out = send(&mut z, &mut a, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+        assert_eq!(ResStartMatch::from_bytes(&out[0].body).unwrap().0, room_err::CANNOT_FIND_DSAGENT);
     }
 
     #[test]

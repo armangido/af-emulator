@@ -142,31 +142,17 @@ Creating and joining rooms works without this. **Start** needs it.
 enabled = true
 host = "192.168.1.60"   # the dedicated server's address; empty = [server] host
 port = 7790             # its UDP port (LISTEN_PORT in the Linux server's server.conf)
-key_file = 'ds.key'     # 16 raw bytes
+secret = "put-your-own-long-random-text-here"
+lobby_port = 7791       # TCP port where the Linux server takes the players (NZQQ_AFPH_LOBBY_PORT)
 ```
 
-The game encrypts its link to the dedicated server with the key the lobby sends, so `key_file` must hold the key that server uses. The Linux dedicated server (`af-ph-1.0.0.23-server`) uses the server key built into `TGame.exe`. This writes it from your own `TGame.exe` to `ds.key` and checks it (Python 3; change the path to your game):
+`secret` turns on **join tickets**: every player gets an own random key, and the Linux server only lets in the players this server sent, with the name, rank and items stored here. Nobody can join under someone else's account. Put the same text in the first line of the Linux server's `NZQQ_AFPH_LOBBY_SECRET_FILE`. It needs at least 16 characters and no spaces; `openssl rand -hex 24` makes a good one. Keep it private like `PRIVATE.PEM`.
 
-```sh
-python3 - "D:/AssaultFirePH/Binaries/Win32/TGame.exe" ds.key <<'PY'
-import hashlib, struct, sys
-d = open(sys.argv[1], "rb").read()
-pe = struct.unpack_from("<I", d, 0x3C)[0]
-sections, opt = struct.unpack_from("<H", d, pe + 6)[0], struct.unpack_from("<H", d, pe + 20)[0]
-rva = 0x01DC0DA4 - struct.unpack_from("<I", d, pe + 52)[0]
-for i in range(sections):
-    _, vsize, va, rsize, raw = struct.unpack_from("<8sIIII", d, pe + 24 + opt + 40 * i)
-    if va <= rva < va + max(vsize, rsize):
-        key = d[raw + rva - va:][:16]
-assert hashlib.sha256(key).hexdigest().startswith("58d4f6595cd2fb1c"), "not the PH 1.0.0.23/24 TGame.exe"
-open(sys.argv[2], "wb").write(key)
-print("wrote", sys.argv[2])
-PY
-```
+If Start says that no game server was found, look at this server's log: it names the reason, for example a wrong secret, a closed `lobby_port`, or another room that is still playing (the Linux server runs one match at a time).
 
-On Windows PowerShell, save the lines between `<<'PY'` and `PY` as `ds_key.py` and run `python ds_key.py "D:\AssaultFirePH\Binaries\Win32\TGame.exe" ds.key`.
+Without `secret` all players share one key (`key`, all zeros by default). The Linux server accepts that only with `NZQQ_AFPH_OPEN_LOGIN=1`, which is meant for private tests: anybody who can reach it can join under any name.
 
-Keep `ds.key` private like `PRIVATE.PEM`. The dedicated server plays the map it was started with; the room's own map choice is not passed to it yet.
+The dedicated server plays the map it was started with; the room's own map choice is not passed to it yet.
 
 ## R7. Point the game client at your server (TCLS config)
 
