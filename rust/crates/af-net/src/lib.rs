@@ -13,6 +13,7 @@
 //!    CHGSKEY, then encrypted application frames ([`tpdu`], [`conn`]).
 
 pub mod auth;
+pub mod client;
 pub mod conn;
 pub mod crypto;
 pub mod dir;

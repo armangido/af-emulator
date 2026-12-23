@@ -5,7 +5,7 @@ use af_config::ServerToml;
 use af_proto::ids::{location, prop_op};
 use af_tdr::frame::ClientFrame;
 
-const ITEMS: &[u8] = b"\
+pub(crate) const ITEMS: &[u8] = b"\
 RawItemDatas=(nItemID = 100600,Location = 10,MainShowType = 1,bCanUnequip = false)\n\
 RawItemDatas=(nItemID = 100026,Location = 12,MainShowType = 2,bCanUnequip = false)\n\
 RawItemDatas=(nItemID = 100063,Location = 12,MainShowType = 2,bCanUnequip = false)\n\
@@ -20,7 +20,7 @@ RawItemDatas=(nItemID = 300122,Location = -1)\n\
 RawItemDatas=(nItemID = 100602,Location = 0,MainShowType = 1)\n\
 RawItemDatas=(nItemID = 100049,Location = 8,MainShowType = 2)\n";
 
-const COMMS: &[u8] = b"\
+pub(crate) const COMMS: &[u8] = b"\
 RawCommodityDatas=(nCommodityID=200001, sItemName=\"M4A1 [AF]\", sCommodityType=\"GP\", nPriceArray=(18750), nAvailPreiodArray=(-1), nItemIDArray=(100001))\n\
 RawCommodityDatas=(nCommodityID=200002, sItemName=\"AK47-R\", sCommodityType=\"MP\", nPriceArray=(750,1500,4500), nAvailPreiodArray=(72,168,720), nItemIDArray=(100002))\n";
 

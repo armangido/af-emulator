@@ -13,7 +13,12 @@ root = 'D:\AssaultFirePH'
 verify_protocol = "strict"
 
 [server]
+# Address the client is told to connect to (server list, zone list, channel list).
 host = "127.0.0.1"
+# Address the listeners bind to.
+bind = "0.0.0.0"
+# Name shown in the launcher's server list.
+name = "Assault Fire Local"
 game_version = "1.0.0.24"
 # Same SQLite schema as the Python server, so existing accounts, inventories,
 # wallets and Consumer List history carry over unchanged.

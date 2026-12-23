@@ -80,7 +80,7 @@ impl TdrStruct for ReqZoneList {
     const SPEC: Spec = Spec {
         name: "C2GEO_ReqZoneList",
         native_size: 838,
-        fields: &[f("ServerCount", I16, 2), arr("ServerArray", STRUCT, 13, 64, "ServerCount", Some("PingInfo")), f("MaxDelayInMs", U32, 4)],
+        fields: &[f("ServerCount", I16, 2), arr("ServerArray", STRUCT, 140, 64, "ServerCount", Some("PingInfo")), f("MaxDelayInMs", U32, 4)],
     };
     fn encode(&self, w: &mut Writer) -> Result<()> {
         write_pings(w, &self.servers)?;
@@ -107,7 +107,7 @@ impl TdrStruct for ResPingList {
         fields: &[
             f("Result", U16, 2),
             f("ServerCount", I16, 2),
-            arr("ServerArray", STRUCT, 13, 64, "ServerCount", Some("PingInfo")),
+            arr("ServerArray", STRUCT, 140, 64, "ServerCount", Some("PingInfo")),
             f("MaxDelayInMs", U32, 4),
         ],
     };
@@ -179,7 +179,7 @@ impl TdrStruct for ResZoneList {
         fields: &[
             f("Result", U16, 2),
             f("ZoneCount", I16, 2),
-            arr("ZoneArray", STRUCT, 43, 16, "ZoneCount", Some("ZoneInfo")),
+            arr("ZoneArray", STRUCT, 170, 16, "ZoneCount", Some("ZoneInfo")),
             f("DecisionMethod", I16, 2),
         ],
     };

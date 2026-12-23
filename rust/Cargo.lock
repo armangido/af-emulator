@@ -105,6 +105,7 @@ dependencies = [
  "af-catalog",
  "af-config",
  "af-game",
+ "af-net",
  "af-proto",
  "af-store",
  "af-tdr",

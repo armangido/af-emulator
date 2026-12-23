@@ -250,6 +250,22 @@ pub mod synth {
         let empty = string_ptr("", pool_base, &mut strings);
         put(&mut body, macros.len() * 16, empty);
         let index_of = |n: &str| structs.iter().position(|s| s.name == n).map(|i| layout[i] as u32);
+        // Native sizes count a nested struct by its own native size (strings as one byte),
+        // while a field's element size is the nested host size; offsets follow native sizes.
+        fn native(structs: &[StructSpec<'_>], i: usize, depth: usize) -> u32 {
+            assert!(depth < 32, "recursive struct nesting");
+            structs[i]
+                .fields
+                .iter()
+                .map(|f| {
+                    let unit = f
+                        .nested
+                        .and_then(|n| structs.iter().position(|s| s.name == n))
+                        .map_or(f.element_size, |j| native(structs, j, depth + 1));
+                    unit * f.capacity
+                })
+                .sum()
+        }
         for (si, s) in structs.iter().enumerate() {
             let base = layout[si];
             for w in 0..46 {
@@ -276,9 +292,11 @@ pub mod synth {
                 if let Some(n) = f.nested {
                     put(&mut body, at + 30 * 4, index_of(n).unwrap());
                 }
-                offset += f.element_size * f.capacity;
+                let unit = f.nested.and_then(|n| structs.iter().position(|x| x.name == n)).map_or(f.element_size, |j| native(structs, j, 0));
+                offset += unit * f.capacity;
             }
             let np = string_ptr(s.name, pool_base, &mut strings);
+            debug_assert_eq!(offset, native(structs, si, 0));
             put(&mut body, base + 6 * 4, offset);
             put(&mut body, base + 11 * 4, s.fields.len() as u32);
             put(&mut body, base + 15 * 4, base as u32);

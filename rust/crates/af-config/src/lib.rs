@@ -79,7 +79,12 @@ impl GameConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
+    /// Address advertised to the client (DIR, zone lists, channel lists).
     pub host: Ipv4Addr,
+    /// Address the listeners bind to.
+    pub bind: Ipv4Addr,
+    /// Server name shown in the launcher's server list.
+    pub name: String,
     pub game_version: String,
     /// Shared SQLite database; same schema as the Python server, so existing players carry over.
     pub database: PathBuf,
@@ -93,6 +98,8 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             host: Ipv4Addr::LOCALHOST,
+            bind: Ipv4Addr::UNSPECIFIED,
+            name: "Assault Fire Local".into(),
             game_version: "1.0.0.24".into(),
             database: PathBuf::from("server/assaultfire_accounts.sqlite3"),
             private_key: PathBuf::from("server/PRIVATE.PEM"),

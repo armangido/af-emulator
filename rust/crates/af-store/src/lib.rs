@@ -224,6 +224,50 @@ impl Store {
         Ok(())
     }
 
+    /// UIN holding `nickname`, compared case-insensitively (Python uses `str.casefold`).
+    pub fn nickname_owner(&self, nickname: &str) -> Result<Option<u32>> {
+        let want = nickname.trim().to_lowercase();
+        let mut stmt = self.conn.prepare("SELECT uin, nickname FROM player_profiles WHERE nickname IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (uin, n) = row?;
+            if n.trim().to_lowercase() == want {
+                return Ok(Some(uin));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Claim a first nickname atomically (`claim_nickname(require_unclaimed=True)`): fails when
+    /// the profile already has one or another player holds the same name in any case.
+    pub fn claim_nickname(&mut self, uin: u32, nickname: &str) -> Result<bool> {
+        let nickname = nickname.trim();
+        if nickname.is_empty() || nickname.chars().count() > 31 || nickname.contains('\0') {
+            return Err(StoreError::Invalid("invalid nickname".into()));
+        }
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: Option<Option<String>> =
+            tx.query_row("SELECT nickname FROM player_profiles WHERE uin = ?", [uin], |r| r.get(0)).optional()?;
+        let Some(current) = current else {
+            return Err(StoreError::Invalid(format!("profile missing for uin={uin}")));
+        };
+        if current.is_some_and(|c| !c.trim().is_empty()) {
+            return Ok(false);
+        }
+        let want = nickname.to_lowercase();
+        let taken = {
+            let mut stmt = tx.prepare("SELECT nickname FROM player_profiles WHERE nickname IS NOT NULL AND uin != ?")?;
+            let names = stmt.query_map([uin], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            names.iter().any(|n| n.trim().to_lowercase() == want)
+        };
+        if taken {
+            return Ok(false);
+        }
+        tx.execute("UPDATE player_profiles SET nickname = ?1, updated_at = ?2 WHERE uin = ?3", params![nickname, utc_now_iso(), uin])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Newest `limit` Consumer List rows, oldest first (Python `load_moneyflow`).
     pub fn load_moneyflow(&self, uin: u32, limit: usize) -> Result<Vec<MoneyFlowRow>> {
         let limit = limit.min(5000) as i64;

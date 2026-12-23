@@ -61,7 +61,9 @@ fn check_struct(lib: &Metalib, spec: &Spec, rep: &mut Report) {
     for (want, have) in spec.fields.iter().zip(&meta.fields) {
         rep.fields_checked += 1;
         compare_field(spec.name, want, have, offset, rep);
-        offset += want.element_size * want.capacity;
+        // Offsets advance by a nested struct's native size, not its (host) element size.
+        let unit = want.nested.and_then(|n| lib.struct_meta(n)).map_or(want.element_size, |m| m.native_size);
+        offset += unit * want.capacity;
     }
 }
 
@@ -133,7 +135,13 @@ mod tests {
             .collect();
         for n in missing {
             if !structs.iter().any(|s| s.name == n) {
-                let pad = SynthField { name: "Pad", type_id: af_tdr::metalib::ty::U8, element_size: 1, capacity: 1, string_capacity: 0, refer: None, nested: None };
+                // Native sizes of the unmodelled structs, from proto_c2zn.tdr.
+                let capacity = match n {
+                    "Activity" => 258,
+                    "DetailedMainChnlInfo" => 315,
+                    _ => 1,
+                };
+                let pad = SynthField { name: "Pad", type_id: af_tdr::metalib::ty::U8, element_size: 1, capacity, string_capacity: 0, refer: None, nested: None };
                 structs.push(StructSpec { name: n, fields: vec![pad] });
             }
         }

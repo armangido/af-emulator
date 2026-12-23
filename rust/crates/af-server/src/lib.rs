@@ -5,6 +5,8 @@
 //! decrypted frames and encrypts what it returns.
 
 pub mod boot;
+pub mod lobby;
+pub mod net;
 
 use af_catalog::Catalog;
 use af_config::{PropNotifyCmd, ServerToml};
@@ -391,5 +393,7 @@ impl ZoneService {
     }
 }
 
+#[cfg(test)]
+mod net_tests;
 #[cfg(test)]
 mod tests;

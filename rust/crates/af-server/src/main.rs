@@ -4,6 +4,10 @@
 //!   proto_c2zn.tdr, load the catalogs and open the database, then print what was found.
 //! * `af-server dry-run [--config server.toml]` - run a scripted equip / buy / repair /
 //!   extend / drop session for a fresh in-memory player against the real game catalogs.
+//! * `af-server serve [--config server.toml]` - run the VERSION, AUTH, DIR, ROLE and ZONE
+//!   listeners for the game client.
+//! * `af-server account-create <username> <password> [--config server.toml]` - add a login
+//!   account (the same verifiers the Python website registration stores).
 
 use af_proto::ids::{cmd, err, live, location, prop_op};
 use af_proto::*;
@@ -18,6 +22,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut config = PathBuf::from("server.toml");
     let mut sub = "check".to_string();
+    let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -25,10 +30,14 @@ fn main() -> ExitCode {
                 Some(p) => config = PathBuf::from(p),
                 None => return usage(),
             },
-            "check" | "dry-run" => sub = a.clone(),
+            "check" | "dry-run" | "serve" | "account-create" => sub = a.clone(),
             "-h" | "--help" => return usage(),
+            _ if sub == "account-create" => positional.push(a.clone()),
             _ => return usage(),
         }
+    }
+    if sub == "account-create" {
+        return account_create(&config, &positional);
     }
     let (svc, rep) = match boot(&config) {
         Ok(v) => v,
@@ -38,15 +47,68 @@ fn main() -> ExitCode {
         }
     };
     print_report(&rep);
+    if !rep.mismatches.is_empty() {
+        for m in &rep.mismatches {
+            eprintln!("protocol mismatch: {m}");
+        }
+    }
     match sub.as_str() {
         "dry-run" => dry_run(svc),
+        "serve" => serve(svc),
         _ => ExitCode::SUCCESS,
     }
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: af-server [check|dry-run] [--config server.toml]");
+    eprintln!("usage: af-server [check|dry-run|serve] [--config server.toml]");
+    eprintln!("       af-server account-create <username> <password> [--config server.toml]");
     ExitCode::from(2)
+}
+
+fn serve(svc: ZoneService) -> ExitCode {
+    let shared = match af_server::net::Shared::open(svc) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("af-server: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match af_server::net::serve(shared) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("af-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn account_create(config: &std::path::Path, args: &[String]) -> ExitCode {
+    let [user, pass] = args else { return usage() };
+    let cfg = match af_config::ServerToml::load(config) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("af-server: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let pem = match std::fs::read(&cfg.server.private_key) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("af-server: cannot read private key {}: {e}", cfg.server.private_key.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let made = af_net::sessions::SessionStore::open(&cfg.server.database, &pem).and_then(|s| s.create_account(user, pass));
+    match made {
+        Ok(a) => {
+            println!("account {:?} created with uin {}", a.username, a.uin);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("af-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn print_report(r: &BootReport) {

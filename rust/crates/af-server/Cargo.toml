@@ -18,5 +18,6 @@ af-config.workspace = true
 af-game.workspace = true
 af-proto.workspace = true
 af-store.workspace = true
+af-net.workspace = true
 af-tdr.workspace = true
 thiserror.workspace = true

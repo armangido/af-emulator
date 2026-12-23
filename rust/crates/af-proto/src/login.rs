@@ -287,7 +287,7 @@ impl TdrStruct for ResDailyNoticeRsc {
     const SPEC: Spec = Spec {
         name: "ZN2C_ResDailyNoticeRSC",
         native_size: 1294,
-        fields: &[f("Count", I32, 4), arr("Stages", STRUCT, 258, 5, "Count", Some("Activity"))],
+        fields: &[f("Count", I32, 4), arr("Stages", STRUCT, 3260, 5, "Count", Some("Activity"))],
     };
     fn encode(&self, w: &mut Writer) -> Result<()> {
         w.i32(0);
@@ -414,7 +414,7 @@ impl TdrStruct for ResMainChnlList {
     const SPEC: Spec = Spec {
         name: "ZN2C_ResMainChnlList",
         native_size: 2504,
-        fields: &[f("Result", U16, 2), f("MainChnlCount", I16, 2), arr("MainChnlArray", STRUCT, 25, 100, "MainChnlCount", Some("MainChnlInfo"))],
+        fields: &[f("Result", U16, 2), f("MainChnlCount", I16, 2), arr("MainChnlArray", STRUCT, 56, 100, "MainChnlCount", Some("MainChnlInfo"))],
     };
     fn encode(&self, w: &mut Writer) -> Result<()> {
         if self.channels.len() > 100 {
@@ -449,7 +449,7 @@ impl TdrStruct for ResDetailedMainChnlList {
         fields: &[
             f("Result", U16, 2),
             f("MainChnlCount", I16, 2),
-            arr("DetailedMainChnlArray", STRUCT, 315, 100, "MainChnlCount", Some("DetailedMainChnlInfo")),
+            arr("DetailedMainChnlArray", STRUCT, 966, 100, "MainChnlCount", Some("DetailedMainChnlInfo")),
         ],
     };
     fn encode(&self, w: &mut Writer) -> Result<()> {
@@ -532,9 +532,9 @@ impl TdrStruct for ZoneChannelInfo {
             s("Domain", 128),
             f("Port", U16, 2),
             f("ChannelCount", I32, 4),
-            arr("Channels", STRUCT, 29, 16, "ChannelCount", Some("ChannelInfo")),
+            arr("Channels", STRUCT, 60, 16, "ChannelCount", Some("ChannelInfo")),
             f("FalseChnlCount", I32, 4),
-            arr("FalseChnls", STRUCT, 29, 5, "FalseChnlCount", Some("ChannelInfo")),
+            arr("FalseChnls", STRUCT, 60, 5, "FalseChnlCount", Some("ChannelInfo")),
         ],
     };
     fn encode(&self, w: &mut Writer) -> Result<()> {
@@ -574,11 +574,11 @@ pub struct ResZoneChannelList {
 pub const ZONE_CHANNEL_LIST_INFO_SPEC: Spec = Spec {
     name: "ZoneChannelListInfo",
     native_size: 3143,
-    fields: &[f("IsLastPkg", U8, 1), f("ZoneCount", I16, 2), arr("Zones", STRUCT, 628, 5, "ZoneCount", Some("ZoneChannelInfo"))],
+    fields: &[f("IsLastPkg", U8, 1), f("ZoneCount", I16, 2), arr("Zones", STRUCT, 1406, 5, "ZoneCount", Some("ZoneChannelInfo"))],
 };
 
 impl TdrStruct for ResZoneChannelList {
-    const SPEC: Spec = Spec { name: "ZN2C_ResZoneChannelList", native_size: 3143, fields: &[nest("ZoneList", 3143, "ZoneChannelListInfo")] };
+    const SPEC: Spec = Spec { name: "ZN2C_ResZoneChannelList", native_size: 3143, fields: &[nest("ZoneList", 7033, "ZoneChannelListInfo")] };
     fn encode(&self, w: &mut Writer) -> Result<()> {
         if self.zones.len() > 5 {
             return Err(TdrError::ArrayTooLong { field: "Zones", count: self.zones.len(), cap: 5 });
@@ -804,7 +804,7 @@ pub struct NtfPlayerInfo {
 
 impl TdrStruct for NtfPlayerInfo {
     const SPEC: Spec =
-        Spec { name: "ZN2C_NtfPlayerInfo", native_size: 245, fields: &[f("Result", U16, 2), nest("PlayerInfo", 243, "PlayerInfo")] };
+        Spec { name: "ZN2C_NtfPlayerInfo", native_size: 245, fields: &[f("Result", U16, 2), nest("PlayerInfo", 274, "PlayerInfo")] };
     fn encode(&self, w: &mut Writer) -> Result<()> {
         w.u16(self.result);
         self.info.encode(w)
