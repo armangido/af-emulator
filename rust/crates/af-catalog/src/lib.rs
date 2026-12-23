@@ -42,9 +42,8 @@ pub fn decrypt(blob: &[u8], label: &str) -> Result<Vec<u8>, CatalogError> {
     }
     let cipher = Aes128::new(&CATALOG_AES_KEY.into());
     let mut payload = blob[4..].to_vec();
-    for chunk in payload.chunks_exact_mut(16) {
-        let mut b = aes::Block::default();
-        b.copy_from_slice(chunk);
+    for chunk in payload.as_chunks_mut::<16>().0 {
+        let mut b = aes::Block::from(*chunk);
         cipher.decrypt_block(&mut b);
         chunk.copy_from_slice(&b);
     }
@@ -302,9 +301,8 @@ RawCommodityDatas=(nCommodityID=200002, sItemName=\"AK47-R \", sCommodityType=\"
         payload.extend(z.finish().unwrap());
         payload.resize(payload.len().next_multiple_of(16), 0);
         let cipher = Aes128::new(&CATALOG_AES_KEY.into());
-        for chunk in payload.chunks_exact_mut(16) {
-            let mut b = aes::Block::default();
-            b.copy_from_slice(chunk);
+        for chunk in payload.as_chunks_mut::<16>().0 {
+            let mut b = aes::Block::from(*chunk);
             cipher.encrypt_block(&mut b);
             chunk.copy_from_slice(&b);
         }
