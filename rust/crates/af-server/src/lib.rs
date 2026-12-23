@@ -112,9 +112,14 @@ impl ZoneService {
         Ok(out)
     }
 
+    /// `ConsumeType = 1` in the item library: the client shows time left from ObtainTime.
+    fn is_timed(&self, item_id: i32) -> bool {
+        self.catalog.item(item_id).is_some_and(|i| i.consume_type == 1)
+    }
+
     pub fn player_props_frames(&self, s: &ZoneSession, now: i64) -> Result<Vec<AppFrame>> {
         let per = self.cfg.inventory.player_props_per_packet;
-        let rows: Vec<PropInfo> = s.state.props.iter().map(|p| to_prop_info(p, s.ids, now)).collect();
+        let rows: Vec<PropInfo> = s.state.props.iter().map(|p| to_prop_info(p, s.ids, now, self.is_timed(p.item_id))).collect();
         let chunks: Vec<&[PropInfo]> = if rows.is_empty() { vec![&[][..]] } else { rows.chunks(per).collect() };
         let n = chunks.len();
         chunks
@@ -153,7 +158,7 @@ impl ZoneService {
         if cost.mp > 0 {
             flag |= live::UPDATE_FLAG_MP;
         }
-        let rows: Vec<UpdateProp> = props.iter().map(|p| UpdateProp { op_type, prop: to_prop_info(p, s.ids, now) }).collect();
+        let rows: Vec<UpdateProp> = props.iter().map(|p| UpdateProp { op_type, prop: to_prop_info(p, s.ids, now, self.is_timed(p.item_id)) }).collect();
         let mut out = Vec::new();
         for chunk in rows.chunks(self.cfg.inventory.update_props_per_packet) {
             out.push(self.wallet_frame(s, flag, reason, chunk.to_vec())?);

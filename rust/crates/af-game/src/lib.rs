@@ -173,19 +173,27 @@ impl GidSpace {
 /// Largest `AvailbilityHour` the PH client can turn into an expiry date. TGame.exe computes the
 /// expiry as `ObtainTime + (AvailbilityHour * 3600 - 1)` in 32-bit signed seconds (`imul eax,eax,
 /// 0xe10` before `CalcTimeExpire`), so anything above 596523 hours overflows into the past.
-/// UnrealScript then shows a past or invalid expiry as "1Hour": `TGUI_ItemList.UpdateItemDataInfo`
-/// calls `GetAvailTimeStr(OnComputeSpaceTime(now, DueDataTime))`, and the native
-/// `OnComputeSpaceTime` returns 1 for an expired or invalid date (year <= 2000). The client never
-/// shows "Permanent" for a timed item (`ConsumeType = 1`), and items with `ConsumeType` 0 or 2 show
-/// no time at all, so a permanent prop is sent as the longest valid duration (about 68 years).
 pub const MAX_WIRE_HOURS: i32 = 596_523;
 
-/// Pack a prop as the client sees it.
-pub fn to_prop_info(p: &Prop, ids: GidSpace, now: i64) -> PropInfo {
+/// Pack a prop as the client sees it. `timed` is the item library's `ConsumeType == 1`.
+///
+/// From the decrypted scripts: `TGOnlineShopData.GetAvailTimeStr(hours)` shows "Permanent" only for
+/// `hours == -1`, "1Hour" for anything <= 0, otherwise days or hours. For a timed item the client
+/// passes `OnComputeSpaceTime(now, DueDataTime)` (storage list, bag slots, PVE room panel), which
+/// returns 1 for an expired or invalid expiry and never -1, so a timed item can never read
+/// "Permanent" and a permanent timed prop goes out as the longest valid duration (about 68 years,
+/// shown as 24856Day). Every other item (`ConsumeType` 0 or 2) is shown from the raw
+/// `AvailbilityHour` where a time is shown at all (`GfxMovie_MultiPlayerRoom.SetNZPropData`), so a
+/// permanent one goes out as -1, the metalib's "unlimited", and reads "Permanent".
+pub fn to_prop_info(p: &Prop, ids: GidSpace, now: i64, timed: bool) -> PropInfo {
     let active = p.avail_hours <= 0 || p.obtained_at == 0 || p.obtained_at + i64::from(p.avail_hours) * 3600 > now;
-    let hours = if p.avail_hours <= 0 { MAX_WIRE_HOURS } else { p.avail_hours.min(MAX_WIRE_HOURS) };
-    // The client builds the expiry from ObtainTime; 0 (1970) would make every expiry fall before
-    // the year-2001 floor of its date check, so props with no recorded time count from now.
+    let hours = match (p.avail_hours <= 0, timed) {
+        (true, true) => MAX_WIRE_HOURS,
+        (true, false) => -1,
+        (false, _) => p.avail_hours.min(MAX_WIRE_HOURS),
+    };
+    // The client builds the expiry from ObtainTime; 0 (1970) would fall before the year-2001 floor
+    // of its date check, so props with no recorded time count from now.
     let obtain_time = if p.obtained_at > 0 { p.obtained_at } else { now };
     PropInfo {
         uin: u64::from(ids.session_uin),
@@ -236,7 +244,8 @@ mod tests {
         };
         let ids = GidSpace { template_uin: 10001, session_uin: 10001 };
         let now = 1_797_993_463;
-        let info = to_prop_info(&p, ids, now);
+        assert_eq!(to_prop_info(&p, ids, now, false).availability_hour, -1);
+        let info = to_prop_info(&p, ids, now, true);
         assert_eq!(info.availability_hour, MAX_WIRE_HOURS);
         assert_eq!(info.obtain_time, now);
         assert_eq!(info.validity, 1);
@@ -245,7 +254,7 @@ mod tests {
 
         p.avail_hours = 720;
         p.obtained_at = now - 3600;
-        let info = to_prop_info(&p, ids, now);
+        let info = to_prop_info(&p, ids, now, true);
         assert_eq!((info.availability_hour, info.obtain_time, info.validity), (720, now - 3600, 1));
     }
 }

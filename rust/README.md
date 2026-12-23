@@ -71,12 +71,13 @@ Differences from the Python server that come from the binary data:
   `u16` Result first, shifting every field by two bytes.
 * `0xA357`/`0xA358` is `DetailedMainChnlList`, not a channel ping. The Rust server answers with
   Result and zero rows; Python sent Result and an empty string.
-* Permanent props are sent with `AvailbilityHour = 596523` and a real `ObtainTime`. The client
-  computes the expiry as `ObtainTime + AvailbilityHour × 3600 − 1` in 32-bit seconds, so Python's
-  `2 × 876000` (and the metalib's `-1`) land in the past and timed weapons (`ConsumeType = 1` in
-  the item library, e.g. QBS09) showed "1Hour". Read from the decrypted `TGameGfxUI.u`
-  (`TGUI_ItemList.UpdateItemDataInfo` → `GetAvailTimeStr(OnComputeSpaceTime(...))`) and the native
-  `OnComputeSpaceTime`/`CalcTimeExpire` in TGame.exe.
+* Permanent props depend on the item library's `ConsumeType`. The client shows a duration only
+  through `GetAvailTimeStr(hours)` (decrypted `UTGame.u`): `-1` is "Permanent", anything `<= 0`
+  is "1Hour", otherwise days or hours. Timed items (`ConsumeType = 1`, e.g. QBS09) pass
+  `OnComputeSpaceTime(now, ObtainTime + AvailbilityHour × 3600 − 1)`, computed in 32-bit seconds
+  and never -1, so they can't read "Permanent"; permanent timed props go out as 596523 hours (the
+  largest that fits, shown as 24856Day; confirmed live). Python's `2 × 876000` overflowed and
+  showed "1Hour". Other items go out as `-1`, which the PVE room panel shows as "Permanent".
 * `0xC119`/`0xC11A` is `DailyNoticeRSC` (Python called it current online time); the four zero
   bytes both send are `Count = 0`. The real online-time pair is `0xC111`/`0xC112`.
 
