@@ -170,26 +170,30 @@ impl GidSpace {
     }
 }
 
-/// Ni Zhan's permanent threshold is 876000 remaining hours; the Python packer advertises
-/// `2 * 876000 + age` for permanent props so the client's signed clamp never shows "1 hour".
-pub const PERMANENT_DISPLAY_HOURS: i64 = 2 * 876_000;
+/// Largest `AvailbilityHour` the PH client can turn into an expiry date. TGame.exe computes the
+/// expiry as `ObtainTime + (AvailbilityHour * 3600 - 1)` in 32-bit signed seconds (`imul eax,eax,
+/// 0xe10` before `CalcTimeExpire`), so anything above 596523 hours overflows into the past.
+/// UnrealScript then shows a past or invalid expiry as "1Hour": `TGUI_ItemList.UpdateItemDataInfo`
+/// calls `GetAvailTimeStr(OnComputeSpaceTime(now, DueDataTime))`, and the native
+/// `OnComputeSpaceTime` returns 1 for an expired or invalid date (year <= 2000). The client never
+/// shows "Permanent" for a timed item (`ConsumeType = 1`), and items with `ConsumeType` 0 or 2 show
+/// no time at all, so a permanent prop is sent as the longest valid duration (about 68 years).
+pub const MAX_WIRE_HOURS: i32 = 596_523;
 
-/// Pack a prop as the client sees it (Python `_v109_pack_prop_info`, live-verified display).
+/// Pack a prop as the client sees it.
 pub fn to_prop_info(p: &Prop, ids: GidSpace, now: i64) -> PropInfo {
     let active = p.avail_hours <= 0 || p.obtained_at == 0 || p.obtained_at + i64::from(p.avail_hours) * 3600 > now;
-    let hours = if p.avail_hours <= 0 {
-        let age = if p.obtained_at > 0 { (now - p.obtained_at).max(0) } else { 0 };
-        (PERMANENT_DISPLAY_HOURS + (age + 3599) / 3600).min(i64::from(i32::MAX)) as i32
-    } else {
-        p.avail_hours
-    };
+    let hours = if p.avail_hours <= 0 { MAX_WIRE_HOURS } else { p.avail_hours.min(MAX_WIRE_HOURS) };
+    // The client builds the expiry from ObtainTime; 0 (1970) would make every expiry fall before
+    // the year-2001 floor of its date check, so props with no recorded time count from now.
+    let obtain_time = if p.obtained_at > 0 { p.obtained_at } else { now };
     PropInfo {
         uin: u64::from(ids.session_uin),
         gid: ids.to_wire(p.gid),
         item_id: p.item_id,
         res_flag: 0,
         stack_num: 1,
-        obtain_time: p.obtained_at,
+        obtain_time,
         validity: i32::from(active),
         durability: p.durability,
         durability_max: p.durability_max,
@@ -216,8 +220,8 @@ mod tests {
     }
 
     #[test]
-    fn permanent_display_hours() {
-        let p = Prop {
+    fn permanent_and_timed_wire_hours_fit_the_clients_32_bit_seconds() {
+        let mut p = Prop {
             gid: 1,
             item_id: 1,
             owner_gid: 0,
@@ -227,11 +231,21 @@ mod tests {
             avail_hours: -1,
             validity: 1,
             gain_type: 1,
-            obtained_at: 1000,
+            obtained_at: 0,
             expires_at: 0,
         };
-        let info = to_prop_info(&p, GidSpace { template_uin: 10001, session_uin: 10001 }, 1000 + 3601);
-        assert_eq!(info.availability_hour, 1_752_002);
+        let ids = GidSpace { template_uin: 10001, session_uin: 10001 };
+        let now = 1_797_993_463;
+        let info = to_prop_info(&p, ids, now);
+        assert_eq!(info.availability_hour, MAX_WIRE_HOURS);
+        assert_eq!(info.obtain_time, now);
         assert_eq!(info.validity, 1);
+        assert!(i64::from(info.availability_hour) * 3600 - 1 <= i64::from(i32::MAX));
+        assert!((i64::from(MAX_WIRE_HOURS) + 1) * 3600 - 1 > i64::from(i32::MAX));
+
+        p.avail_hours = 720;
+        p.obtained_at = now - 3600;
+        let info = to_prop_info(&p, ids, now);
+        assert_eq!((info.availability_hour, info.obtain_time, info.validity), (720, now - 3600, 1));
     }
 }
