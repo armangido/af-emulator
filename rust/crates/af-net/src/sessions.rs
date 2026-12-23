@@ -242,6 +242,12 @@ impl SessionStore {
         Ok(Some(Account { uin, username: name }))
     }
 
+    /// True when a login name is already registered (case-insensitive, like the login check).
+    pub fn account_exists(&self, username: &str) -> Result<bool> {
+        let Some(norm) = normalize_username(username) else { return Ok(false) };
+        Ok(self.conn.query_row("SELECT 1 FROM accounts WHERE username_norm = ?1", [&norm], |_| Ok(())).optional()?.is_some())
+    }
+
     /// Create an account the way the Python registration does (website password verifier plus
     /// the AP token verifier), for operators and tests.
     pub fn create_account(&self, username: &str, password: &str) -> Result<Account> {
@@ -253,7 +259,26 @@ impl SessionStore {
         let iters = self.pbkdf2_iterations;
         let salt = random_bytes::<16>();
         let hash = pbkdf2(password.as_bytes(), &salt, iters);
-        let token = ap_token(password);
+        self.insert_account(username, &norm, (&hash[..], &salt[..]), &ap_token(password), None)
+    }
+
+    /// Create an account from the launcher's first AP login (`[features] auto_register`).
+    /// Only the AP token verifier is stored; the website password verifier is random, so the
+    /// account cannot sign in anywhere that asks for the plain password.
+    pub fn register_from_ap(&self, username: &str, token: &str, ip: IpAddr) -> Result<Account> {
+        let norm = normalize_username(username)
+            .ok_or_else(|| SessionError::Bad("username must be 3-24 letters, digits, '.', '_' or '-'".into()))?;
+        let token = token.trim().to_ascii_lowercase();
+        if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(SessionError::Bad("AP token must be 32 hex characters".into()));
+        }
+        let (hash, salt) = (random_bytes::<32>(), random_bytes::<16>());
+        self.insert_account(username, &norm, (&hash[..], &salt[..]), &token, Some(canonical_ip(ip)))
+    }
+
+    fn insert_account(&self, username: &str, norm: &str, website: (&[u8], &[u8]), token: &str, ip: Option<String>) -> Result<Account> {
+        let iters = self.pbkdf2_iterations;
+        let (hash, salt) = website;
         let ap_salt = random_bytes::<16>();
         let ap_hash = pbkdf2(token.as_bytes(), &ap_salt, iters);
         let tx = self.conn.unchecked_transaction()?;
@@ -262,9 +287,9 @@ impl SessionStore {
         let now = utc_now_iso();
         tx.execute(
             "INSERT INTO accounts (uin, username, username_norm, password_hash, password_salt, password_iterations,
-                                   ap_token_hash, ap_token_salt, ap_token_iterations, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10)",
-            params![uin, username.trim(), norm, &hash[..], &salt[..], iters, &ap_hash[..], &ap_salt[..], iters, now],
+                                   ap_token_hash, ap_token_salt, ap_token_iterations, status, created_at, registration_ip)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, ?11)",
+            params![uin, username.trim(), norm, hash, salt, iters, &ap_hash[..], &ap_salt[..], iters, now, ip],
         )
         .map_err(|e| match e {
             rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
@@ -422,6 +447,20 @@ mod tests {
         assert_eq!(ok.map(|a| a.uin), Some(10001));
         assert_eq!(s.verify_ap_credential("Player_1", &ap_token("wrong pass")).unwrap(), None);
         assert_eq!(s.verify_ap_credential("nobody", &ap_token("correct horse")).unwrap(), None);
+    }
+
+    #[test]
+    fn register_from_ap_token() {
+        let s = store();
+        let ip: IpAddr = "192.168.1.9".parse().unwrap();
+        let token = ap_token("first login");
+        assert!(!s.account_exists("NewPlayer").unwrap());
+        let a = s.register_from_ap("NewPlayer", &token.to_uppercase(), ip).unwrap();
+        assert!(s.account_exists("newplayer").unwrap());
+        assert_eq!(s.verify_ap_credential("newplayer", &token).unwrap().unwrap().uin, a.uin);
+        assert!(s.verify_ap_credential("NewPlayer", &ap_token("wrong")).unwrap().is_none());
+        assert!(s.register_from_ap("NewPlayer", &token, ip).is_err());
+        assert!(s.register_from_ap("Other", "not-a-token", ip).is_err());
     }
 
     #[test]

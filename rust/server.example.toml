@@ -38,6 +38,9 @@ ds_port_base = 65008
 
 [features]
 enable_accounts = true
+# Create an account the first time the launcher logs in with an unknown name, using the
+# password typed there. Handy on a private test server; leave off anywhere else.
+auto_register = false
 enable_mall = true
 # Repair durability items (C2ZN_ReqPropRenew 0xA50B).
 enable_renew = true

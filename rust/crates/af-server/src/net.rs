@@ -237,7 +237,16 @@ fn handle_auth(mut s: TcpStream, peer: SocketAddr, shared: &Shared) -> io::Resul
         eprintln!("[af-server] AUTH {peer}: login {login:?} refused, accounts are disabled in server.toml");
         return reject(&mut s, "Accounts are disabled on this server.");
     }
-    let account = shared.sessions().verify_ap_credential(&login, &token).map_err(invalid)?;
+    let mut account = shared.sessions().verify_ap_credential(&login, &token).map_err(invalid)?;
+    if account.is_none() && shared.zone().cfg.features.auto_register && !shared.sessions().account_exists(&login).map_err(invalid)? {
+        match shared.sessions().register_from_ap(&login, &token, peer.ip()) {
+            Ok(a) => {
+                eprintln!("[af-server] AUTH {peer}: auto-registered {login:?} as uin {}", a.uin);
+                account = Some(a);
+            }
+            Err(e) => eprintln!("[af-server] AUTH {peer}: auto-register {login:?} failed: {e}"),
+        }
+    }
     let Some(account) = account else {
         eprintln!("[af-server] AUTH {peer}: login {login:?} rejected");
         return reject(&mut s, "Invalid account, password, or account state.");

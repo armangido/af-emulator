@@ -131,6 +131,9 @@ impl Default for NetworkConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct FeaturesConfig {
     pub enable_accounts: bool,
+    /// Create an account on the first launcher login with an unknown name, using the password
+    /// typed there. For a private test server only; off by default.
+    pub auto_register: bool,
     pub enable_mall: bool,
     /// Durability repair (C2ZN_ReqPropRenew, 0xA50B).
     pub enable_renew: bool,
@@ -142,7 +145,7 @@ pub struct FeaturesConfig {
 
 impl Default for FeaturesConfig {
     fn default() -> Self {
-        Self { enable_accounts: true, enable_mall: true, enable_renew: true, enable_add_period: true, enable_gifts: false }
+        Self { enable_accounts: true, auto_register: false, enable_mall: true, enable_renew: true, enable_add_period: true, enable_gifts: false }
     }
 }
 
