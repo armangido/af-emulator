@@ -9,6 +9,9 @@ use crate::{Reader, Result, TdrError, Writer};
 /// `TGAME_ZN_MAGIC`: TDR package magic used on the zone connection.
 pub const ZONE_MAGIC: u16 = 0x3243;
 
+/// `PROTO_MAGIC_C2GEO`: magic of the zone-list (GEO) protocol, `proto_c2geo.tdr`.
+pub const GEO_MAGIC: u16 = 0x8202;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppFrame {
     pub magic: u16,
@@ -26,6 +29,10 @@ pub struct ClientFrame {
 impl AppFrame {
     pub fn zone(cmd: u16, body: Vec<u8>) -> Self {
         Self { magic: ZONE_MAGIC, cmd, body }
+    }
+
+    pub fn geo(cmd: u16, body: Vec<u8>) -> Self {
+        Self { magic: GEO_MAGIC, cmd, body }
     }
 
     /// Server -> client encoding.

@@ -5,10 +5,13 @@
 //! [`Spec`] so [`verify::verify_against`] can prove, at server start, that the field names,
 //! TDR types, capacities, offsets, refer-count links and command IDs still match the binary.
 
+pub mod geo;
 pub mod ids;
+pub mod login;
 pub mod messages;
 pub mod verify;
 
+pub use login::*;
 pub use messages::*;
 
 use af_tdr::{Reader, Result, Writer};
@@ -84,4 +87,9 @@ pub(crate) const fn arr(
 
 pub(crate) const fn nest(name: &'static str, element_size: u32, nested: &'static str) -> FieldSpec {
     FieldSpec { name, type_id: af_tdr::metalib::ty::STRUCT, element_size, capacity: 1, string_capacity: 0, refer: None, nested: Some(nested) }
+}
+
+/// Fixed-size array without a refer count (e.g. `QuitClanDate[3]`, `DsaIPs[3]`).
+pub(crate) const fn fixed(name: &'static str, type_id: u32, element_size: u32, capacity: u32) -> FieldSpec {
+    FieldSpec { name, type_id, element_size, capacity, string_capacity: 0, refer: None, nested: None }
 }

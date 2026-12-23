@@ -47,6 +47,13 @@ pub fn verify_protocol(cfg: &ServerToml, rep: &mut BootReport) -> Result<(), Boo
     rep.fields_checked = v.fields_checked;
     rep.macros_checked = v.macros_checked;
     rep.mismatches = v.problems;
+    let geo_path = cfg.game.proto_c2geo();
+    let geo = Metalib::open(&geo_path).map_err(|e| BootError::Metalib(format!("{}: {e}", geo_path.display())))?;
+    let g = af_proto::verify::verify_geo_against(&geo);
+    rep.structs_checked += g.structs_checked;
+    rep.fields_checked += g.fields_checked;
+    rep.macros_checked += g.macros_checked;
+    rep.mismatches.extend(g.problems.into_iter().map(|p| format!("proto_c2geo: {p}")));
     if !rep.mismatches.is_empty() && cfg.game.verify_protocol == VerifyMode::Strict {
         return Err(BootError::Mismatch(rep.mismatches.len()));
     }

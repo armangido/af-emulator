@@ -71,6 +71,9 @@ impl GameConfig {
     pub fn proto_c2zn(&self) -> PathBuf {
         self.tdr_dir().join("proto_c2zn.tdr")
     }
+    pub fn proto_c2geo(&self) -> PathBuf {
+        self.tdr_dir().join("proto_c2geo.tdr")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

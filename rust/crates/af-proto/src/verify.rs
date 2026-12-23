@@ -19,12 +19,22 @@ impl Report {
     }
 }
 
+/// Zone protocol (`proto_c2zn.tdr`): inventory, shop and login messages.
 pub fn verify_against(lib: &Metalib) -> Report {
+    verify_sets(lib, &[ALL_SPECS, crate::login::LOGIN_SPECS], &[MACROS, crate::login::LOGIN_MACROS])
+}
+
+/// Zone-list protocol (`proto_c2geo.tdr`).
+pub fn verify_geo_against(lib: &Metalib) -> Report {
+    verify_sets(lib, &[crate::geo::GEO_SPECS], &[crate::geo::GEO_MACROS])
+}
+
+fn verify_sets(lib: &Metalib, specs: &[&[Spec]], macros: &[&[(&str, i32)]]) -> Report {
     let mut rep = Report::default();
-    for spec in ALL_SPECS {
+    for spec in specs.iter().flat_map(|s| s.iter()) {
         check_struct(lib, spec, &mut rep);
     }
-    for (name, expected) in MACROS {
+    for (name, expected) in macros.iter().flat_map(|m| m.iter()) {
         rep.macros_checked += 1;
         match lib.macro_value(name) {
             Some(v) if v == *expected => {}
@@ -93,10 +103,10 @@ mod tests {
 
     /// Build a synthetic metalib straight from the server's own specs; it must verify cleanly,
     /// which proves the verifier and the synthetic writer agree on the record geometry.
-    #[test]
-    fn specs_verify_against_their_own_synthetic_metalib() {
-        let structs: Vec<StructSpec<'_>> = ALL_SPECS
+    fn synth(specs: &[&[Spec]], macros: &[&[(&str, i32)]]) -> Metalib {
+        let structs: Vec<StructSpec<'_>> = specs
             .iter()
+            .flat_map(|s| s.iter())
             .map(|s| StructSpec {
                 name: s.name,
                 fields: s
@@ -114,10 +124,34 @@ mod tests {
                     .collect(),
             })
             .collect();
-        let lib = Metalib::parse(&build(MACROS, &structs)).unwrap();
+        // Nested types we do not model (e.g. daily-notice `Activity`) still need a header.
+        let mut structs = structs;
+        let missing: Vec<&str> = structs
+            .iter()
+            .flat_map(|s| s.fields.iter().filter_map(|f| f.nested))
+            .filter(|n| !structs.iter().any(|s| s.name == *n))
+            .collect();
+        for n in missing {
+            if !structs.iter().any(|s| s.name == n) {
+                let pad = SynthField { name: "Pad", type_id: af_tdr::metalib::ty::U8, element_size: 1, capacity: 1, string_capacity: 0, refer: None, nested: None };
+                structs.push(StructSpec { name: n, fields: vec![pad] });
+            }
+        }
+        let all_macros: Vec<(&str, i32)> = macros.iter().flat_map(|m| m.iter().copied()).collect();
+        Metalib::parse(&build(&all_macros, &structs)).unwrap()
+    }
+
+    /// Build a synthetic metalib straight from the server's own specs; it must verify cleanly,
+    /// which proves the verifier and the synthetic writer agree on the record geometry.
+    #[test]
+    fn specs_verify_against_their_own_synthetic_metalib() {
+        let lib = synth(&[ALL_SPECS, crate::login::LOGIN_SPECS], &[MACROS, crate::login::LOGIN_MACROS]);
         let rep = verify_against(&lib);
         assert!(rep.ok(), "{:#?}", rep.problems);
-        assert_eq!(rep.structs_checked, ALL_SPECS.len());
+        assert_eq!(rep.structs_checked, ALL_SPECS.len() + crate::login::LOGIN_SPECS.len());
+        let geo = synth(&[crate::geo::GEO_SPECS], &[crate::geo::GEO_MACROS]);
+        let rep = verify_geo_against(&geo);
+        assert!(rep.ok(), "{:#?}", rep.problems);
     }
 
     #[test]

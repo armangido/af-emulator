@@ -37,6 +37,7 @@ pub mod ty {
     pub const I64: u32 = 11;
     pub const U64: u32 = 12;
     pub const DATETIME: u32 = 15;
+    pub const IP: u32 = 19;
     pub const STRING: u32 = 21;
 }
 
