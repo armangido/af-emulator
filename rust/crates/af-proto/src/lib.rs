@@ -9,6 +9,7 @@ pub mod geo;
 pub mod ids;
 pub mod login;
 pub mod messages;
+pub mod room;
 pub mod verify;
 
 pub use login::*;

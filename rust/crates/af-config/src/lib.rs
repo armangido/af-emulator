@@ -24,6 +24,7 @@ pub struct ServerToml {
     pub server: ServerConfig,
     pub network: NetworkConfig,
     pub features: FeaturesConfig,
+    pub dedicated_server: DedicatedServerConfig,
     pub player: PlayerConfig,
     pub inventory: InventoryConfig,
     pub shop: ShopConfig,
@@ -149,6 +150,61 @@ impl Default for FeaturesConfig {
     }
 }
 
+/// The dedicated game server a room is handed to when its owner starts the match
+/// (`ZN2C_NtfStartMatch.DSInfo`). Rooms work without it; only Start needs it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DedicatedServerConfig {
+    /// Off: Start answers "cannot find a game server" (ZONE_GAME_CANNOT_FIND_DSAGENT).
+    pub enabled: bool,
+    /// Address the client connects to; empty means `[server] host`.
+    pub host: String,
+    /// UDP port the dedicated server listens on.
+    pub port: u16,
+    /// Send `host` as a domain name instead of an IPv4 address (GameServerInfo.IsUseDomain).
+    pub use_domain: bool,
+    /// AES-128 key for the client's UDP socket to the server, 32 hex digits. The client uses
+    /// whatever the lobby sends, so it must match the server's key. All zeros by default.
+    pub key: String,
+    /// File with the 16 raw key bytes, read at start; wins over `key`. Keeps the key out of
+    /// this file.
+    pub key_file: Option<PathBuf>,
+}
+
+impl Default for DedicatedServerConfig {
+    fn default() -> Self {
+        Self { enabled: false, host: String::new(), port: 7777, use_domain: false, key: "0".repeat(32), key_file: None }
+    }
+}
+
+impl DedicatedServerConfig {
+    /// The 16-byte key from `key_file` or `key`.
+    pub fn key_bytes(&self) -> Result<[u8; 16], ConfigError> {
+        if let Some(path) = &self.key_file {
+            let raw = std::fs::read(path).map_err(|source| ConfigError::Read { path: path.clone(), source })?;
+            return raw.try_into().map_err(|v: Vec<u8>| ConfigError::Invalid {
+                key: "dedicated_server.key_file",
+                reason: format!("must hold exactly 16 bytes, has {}", v.len()),
+            });
+        }
+        parse_key_hex(&self.key)
+    }
+}
+
+fn parse_key_hex(text: &str) -> Result<[u8; 16], ConfigError> {
+    let bad = |reason: &str| ConfigError::Invalid { key: "dedicated_server.key", reason: reason.into() };
+    let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if digits.len() != 32 {
+        return Err(bad("must be 32 hex digits (16 bytes)"));
+    }
+    let mut out = [0u8; 16];
+    for (i, pair) in digits.chunks(2).enumerate() {
+        let s = std::str::from_utf8(pair).map_err(|_| bad("not hex"))?;
+        out[i] = u8::from_str_radix(s, 16).map_err(|_| bad("not hex"))?;
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlayerConfig {
@@ -271,6 +327,22 @@ impl ServerToml {
         if !matches!(self.logging.packet_capture.as_str(), "off" | "full") {
             return Err(ConfigError::Invalid { key: "logging.packet_capture", reason: "use \"off\" or \"full\"".into() });
         }
+        let ds = &self.dedicated_server;
+        if ds.key_file.is_none() {
+            parse_key_hex(&ds.key)?;
+        }
+        if ds.enabled && ds.port == 0 {
+            return Err(ConfigError::Invalid { key: "dedicated_server.port", reason: "port 0".into() });
+        }
+        if ds.use_domain && ds.host.is_empty() {
+            return Err(ConfigError::Invalid { key: "dedicated_server.host", reason: "use_domain needs a host name".into() });
+        }
+        if !ds.use_domain && !ds.host.is_empty() && ds.host.parse::<Ipv4Addr>().is_err() {
+            return Err(ConfigError::Invalid { key: "dedicated_server.host", reason: "not an IPv4 address (set use_domain = true for a name)".into() });
+        }
+        if ds.host.len() >= 128 {
+            return Err(ConfigError::Invalid { key: "dedicated_server.host", reason: "must be under 128 bytes".into() });
+        }
         let ports = [
             ("network.version_port", self.network.version_port),
             ("network.auth_port", self.network.auth_port),
@@ -318,6 +390,18 @@ mod tests {
     fn packet_limits_are_enforced() {
         assert!(ServerToml::parse("[inventory]\nplayer_props_per_packet = 6\n").is_err());
         assert!(ServerToml::parse("[network]\nrole_port = 65006\n").is_err());
+    }
+
+    #[test]
+    fn dedicated_server_settings() {
+        let c = ServerToml::parse("").unwrap();
+        assert!(!c.dedicated_server.enabled);
+        assert_eq!(c.dedicated_server.key_bytes().unwrap(), [0; 16]);
+        let c = ServerToml::parse("[dedicated_server]\nenabled = true\nhost = '192.168.1.9'\nport = 7790\nkey = '000102030405060708090a0b0c0d0e0f'\n").unwrap();
+        assert_eq!(c.dedicated_server.key_bytes().unwrap()[15], 15);
+        assert!(ServerToml::parse("[dedicated_server]\nkey = '00'\n").is_err());
+        assert!(ServerToml::parse("[dedicated_server]\nhost = 'ds.example'\n").is_err());
+        assert!(ServerToml::parse("[dedicated_server]\nhost = 'ds.example'\nuse_domain = true\n").is_ok());
     }
 
     #[test]

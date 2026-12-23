@@ -81,7 +81,7 @@ fn local_ip(host: Ipv4Addr) -> u32 {
 }
 
 impl ZoneService {
-    fn ensure_session(&mut self, c: &mut Client) -> Result<()> {
+    pub(crate) fn ensure_session(&mut self, c: &mut Client) -> Result<()> {
         if c.session.is_none() {
             c.session = Some(self.open_session(c.uin)?);
         }
@@ -245,6 +245,7 @@ impl ZoneService {
             lcmd::REQ_CLMATCHSEASONTIME => Ok(vec![login::ResClMatchSeasonTime::default().frame()?]),
             lcmd::REQ_DAILYNOTICERSC => Ok(vec![login::ResDailyNoticeRsc.frame()?]),
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
+            other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
             _ => {
                 self.ensure_session(c)?;
                 let s = c.session.as_mut().expect("session");

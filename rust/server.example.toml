@@ -49,6 +49,24 @@ enable_add_period = true
 # Buying for another player. Off until gifting is implemented end to end.
 enable_gifts = false
 
+[dedicated_server]
+# The game server a room goes to when its owner presses Start. Creating and joining rooms works
+# without it; Start needs it.
+enabled = false
+# Address the game client connects to. Empty = [server] host.
+host = ""
+# UDP port the dedicated server listens on (its LISTEN_PORT).
+port = 7777
+# true = send host as a domain name instead of an IPv4 address.
+use_domain = false
+# AES-128 key for the client's UDP link to the server, 32 hex digits. The client takes whatever
+# the lobby sends here, so it must equal the key the server uses. The Linux server
+# (af-ph-1.0.0.23-server) uses the server key built into TGame.exe (16 bytes at VA 0x01DC0DA4),
+# not zeros. Prefer key_file so the key stays out of this file.
+key = "00000000000000000000000000000000"
+# File with the 16 raw key bytes; wins over key.
+# key_file = 'server/ds.key'
+
 [player]
 nickname = "LocalAF"
 # Wallet for a brand-new account. AP is the protocol's TP.

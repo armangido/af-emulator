@@ -273,6 +273,29 @@ fn handle_auth(mut s: TcpStream, peer: SocketAddr, shared: &Shared) -> io::Resul
     Ok(())
 }
 
+/// Takes a zone player out of their room when the connection ends, however it ends.
+struct RoomGuard<'a> {
+    shared: &'a Shared,
+    uin: Option<u32>,
+}
+
+impl Drop for RoomGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(uin) = self.uin
+            && let Ok(mut z) = self.shared.zone.lock()
+        {
+            z.on_disconnect(uin);
+        }
+    }
+}
+
+/// Send what other players' room actions queued for this player.
+fn flush_outbox(s: &mut TcpStream, conn: &TgameConn, shared: &Shared, uin: Option<u32>) -> io::Result<()> {
+    let Some(uin) = uin else { return Ok(()) };
+    let frames = shared.zone().rooms.take_outbox(uin);
+    send_frames(s, conn, &frames)
+}
+
 fn handle_tgame(mut s: TcpStream, peer: SocketAddr, svc: Service, shared: &Shared) -> io::Result<()> {
     let (idle_close, host, zone_port, expire_every) = {
         let z = shared.zone();
@@ -289,7 +312,9 @@ fn handle_tgame(mut s: TcpStream, peer: SocketAddr, svc: Service, shared: &Share
     let mut last_expiry = Instant::now();
     let mut last_touch = Instant::now();
     let mut buf = [0u8; 16 * 1024];
+    let mut guard = RoomGuard { shared, uin: None };
     loop {
+        flush_outbox(&mut s, &conn, shared, guard.uin)?;
         let n = match s.read(&mut buf) {
             Ok(0) => return Ok(()),
             Ok(n) => n,
@@ -329,6 +354,9 @@ fn handle_tgame(mut s: TcpStream, peer: SocketAddr, svc: Service, shared: &Share
                     let mut c = Client::new(uin);
                     let frames = shared.zone().on_transport_ready(&mut c, resume.is_some()).map_err(invalid)?;
                     send_frames(&mut s, &conn, &frames)?;
+                    if svc == Service::Zone {
+                        guard.uin = Some(uin);
+                    }
                     client = Some(c);
                 }
                 Output::App(plain) => {

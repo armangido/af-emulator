@@ -7,6 +7,7 @@
 pub mod boot;
 pub mod lobby;
 pub mod net;
+pub mod rooms;
 
 use af_catalog::Catalog;
 use af_config::{PropNotifyCmd, ServerToml};
@@ -46,6 +47,8 @@ pub struct ZoneService {
     pub store: Store,
     /// Wall clock, injectable for tests.
     pub clock: fn() -> i64,
+    /// Match rooms on this zone.
+    pub rooms: rooms::Rooms,
 }
 
 fn system_now() -> i64 {
@@ -69,7 +72,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default() }
     }
 
     fn now(&self) -> i64 {

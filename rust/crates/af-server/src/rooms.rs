@@ -1,0 +1,629 @@
+//! Channel switch, match rooms and the hand-off to the dedicated server.
+//!
+//! Message layouts and IDs come from PH's `proto_c2zn.tdr` (see `af_proto::room`). What the
+//! metalib does not say, and is therefore inferred, is marked as such below:
+//! * the order A10B then A105 after a create (the Python server found it live; A106 alone was
+//!   ignored by the creator);
+//! * seat layout: fighter seats `0..FighterCapacity`, the first half is camp 1 and the second
+//!   half camp 0 (Python live notes: the creator in seat 0 is camp 1), observers after them;
+//! * `ZN2C_NtfSetReady.ReadyState` carries the `EPlayerState_*` value.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::Ipv4Addr;
+
+use af_proto::ids::err;
+use af_proto::login::wire_ip;
+use af_proto::room::{cmd, player, room_err, *};
+use af_proto::{Message, TdrStruct};
+use af_tdr::frame::{AppFrame, ClientFrame};
+
+use crate::lobby::Client;
+use crate::{Result, ZoneError, ZoneService};
+
+/// Commands handled here.
+pub const ROOM_HANDLED: &[u16] = &[
+    cmd::REQ_SWITCHLOCALCHANNEL,
+    cmd::REQ_MATCHROOMLIST,
+    cmd::REQ_CREATEMATCHROOM,
+    cmd::REQ_ENTERMATCHROOMBYID,
+    cmd::REQ_ENTERMATCHROOMQUICKLY,
+    cmd::REQ_LEAVEMATCHROOM,
+    cmd::REQ_CHANGEMATCHROOMCAMP,
+    cmd::REQ_SETREADYTOMATCH,
+    REQ_SETREADYTOOBSERVE,
+    cmd::REQ_SETMATCHSETTINGS,
+    cmd::REQ_STARTMATCH,
+    cmd::REQ_JOINMATCH,
+    cmd::REQ_QUITMATCH,
+    cmd::REQ_SETINMATCH,
+];
+
+/// `ID_C2ZN_REQ_SETREADYTOOBSERVE`; same empty body as A110.
+pub const REQ_SETREADYTOOBSERVE: u16 = 0xA111;
+const STATE_READY_TO_OBSERVE: i32 = 0xA;
+
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub uin: u32,
+    pub nickname: String,
+    pub seat: i16,
+    pub state: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Room {
+    pub id: u64,
+    pub name: String,
+    pub password: String,
+    pub owner: u32,
+    pub settings: MatchSettings,
+    pub fighter_capacity: u8,
+    pub observer_capacity: u8,
+    pub members: Vec<Member>,
+    pub playing: bool,
+}
+
+impl Room {
+    fn fighters(&self) -> u8 {
+        self.members.iter().filter(|m| m.seat >= 0 && (m.seat as u8) < self.fighter_capacity).count() as u8
+    }
+
+    fn observers(&self) -> u8 {
+        self.members.len() as u8 - self.fighters()
+    }
+
+    fn member(&self, uin: u32) -> Option<&Member> {
+        self.members.iter().find(|m| m.uin == uin)
+    }
+
+    fn member_mut(&mut self, uin: u32) -> Option<&mut Member> {
+        self.members.iter_mut().find(|m| m.uin == uin)
+    }
+
+    fn seat_free(&self, seat: i16) -> bool {
+        !self.members.iter().any(|m| m.seat == seat)
+    }
+
+    /// First free seat in `range`, if any.
+    fn free_in(&self, range: std::ops::Range<i16>) -> Option<i16> {
+        range.into_iter().find(|&s| self.seat_free(s))
+    }
+
+    /// Seat for a newcomer: a fighter seat, else an observer seat.
+    fn free_seat(&self) -> Option<i16> {
+        let f = i16::from(self.fighter_capacity);
+        self.free_in(0..f).or_else(|| self.free_in(f..f + i16::from(self.observer_capacity)))
+    }
+
+    /// Fighter seats of a camp (inferred: camp 1 is the first half).
+    fn camp_seats(&self, camp: u8) -> std::ops::Range<i16> {
+        let f = i16::from(self.fighter_capacity);
+        let half = f / 2;
+        if half == 0 {
+            return 0..f;
+        }
+        if camp == 1 { 0..half } else { half..f }
+    }
+
+    fn player_info(&self, m: &Member) -> MatchRoomPlayerInfo {
+        MatchRoomPlayerInfo {
+            uin: u64::from(m.uin),
+            nickname: m.nickname.clone(),
+            state: m.state,
+            flags: if m.uin == self.owner { player::FLAG_ROOM_OWNER } else { 0 },
+            seat_index: m.seat,
+            spec_equip_flags: 0,
+        }
+    }
+
+    fn info(&self) -> MatchRoomInfo {
+        MatchRoomInfo {
+            room_id: self.id,
+            display_id: display_id(self.id),
+            qq_talk_room_id: 0,
+            sub_channel_id: 1,
+            name: self.name.clone(),
+            settings: self.settings.clone(),
+            fighter_capacity: self.fighter_capacity,
+            observer_capacity: self.observer_capacity,
+            fighter_count: self.fighters(),
+            observer_count: self.observers(),
+            players: self.members.iter().map(|m| self.player_info(m)).collect(),
+        }
+    }
+
+    fn basic(&self) -> BasicMatchRoomInfo {
+        BasicMatchRoomInfo {
+            id: self.id,
+            display_id: display_id(self.id),
+            qq_talk_room_id: 0,
+            name: self.name.clone(),
+            owner_name: self.member(self.owner).map(|m| m.nickname.clone()).unwrap_or_default(),
+            settings: self.settings.clone(),
+            fighter_capacity: self.fighter_capacity,
+            observer_capacity: self.observer_capacity,
+            fighter_count: self.fighters(),
+            observer_count: self.observers(),
+        }
+    }
+}
+
+/// Room number shown in the lobby, 1..=9999.
+fn display_id(id: u64) -> i16 {
+    ((id - 1) % 9999 + 1) as i16
+}
+
+/// All rooms on this zone, plus frames waiting for other players' connections.
+#[derive(Debug, Default)]
+pub struct Rooms {
+    rooms: BTreeMap<u64, Room>,
+    by_uin: HashMap<u32, u64>,
+    next_id: u64,
+    outbox: HashMap<u32, Vec<AppFrame>>,
+}
+
+impl Rooms {
+    pub fn room_of(&self, uin: u32) -> Option<&Room> {
+        self.by_uin.get(&uin).and_then(|id| self.rooms.get(id))
+    }
+
+    pub fn len(&self) -> usize {
+        self.rooms.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rooms.is_empty()
+    }
+
+    /// Frames queued for `uin` by other players' actions.
+    pub fn take_outbox(&mut self, uin: u32) -> Vec<AppFrame> {
+        self.outbox.remove(&uin).unwrap_or_default()
+    }
+
+    fn push(&mut self, uin: u32, f: AppFrame) {
+        self.outbox.entry(uin).or_default().push(f);
+    }
+
+    /// Queue `f` for every member of `room` except `skip`.
+    fn notify(&mut self, room: u64, skip: Option<u32>, f: &AppFrame) {
+        let uins: Vec<u32> = self.rooms.get(&room).map(|r| r.members.iter().map(|m| m.uin).filter(|u| Some(*u) != skip).collect()).unwrap_or_default();
+        for u in uins {
+            self.push(u, f.clone());
+        }
+    }
+
+    fn create(&mut self, owner: u32, nickname: String, req: ReqCreateMatchRoom) -> &Room {
+        self.next_id += 1;
+        let id = self.next_id;
+        let room = Room {
+            id,
+            name: req.name,
+            password: req.password,
+            owner,
+            settings: req.settings,
+            fighter_capacity: req.fighter_capacity.clamp(1, 32),
+            observer_capacity: req.observer_capacity.min(32 - req.fighter_capacity.clamp(1, 32)),
+            members: vec![Member { uin: owner, nickname, seat: 0, state: player::STATE_UNREADY }],
+            playing: false,
+        };
+        self.by_uin.insert(owner, id);
+        self.rooms.entry(id).or_insert(room)
+    }
+
+    /// Remove `uin` from its room. Tells the others (A109, and A10C if the owner left) and
+    /// drops an empty room. Returns the room id it left.
+    fn leave(&mut self, uin: u32, reason: u16) -> Result<Option<u64>> {
+        let Some(id) = self.by_uin.remove(&uin) else { return Ok(None) };
+        let Some(room) = self.rooms.get_mut(&id) else { return Ok(None) };
+        let Some(pos) = room.members.iter().position(|m| m.uin == uin) else { return Ok(Some(id)) };
+        let gone = room.members.remove(pos);
+        if room.members.is_empty() {
+            self.rooms.remove(&id);
+            return Ok(Some(id));
+        }
+        let mut frames = vec![NtfLeaveMatchRoom { seat_index: gone.seat, reason }.frame()?];
+        if room.owner == uin {
+            let next = room.members[0].clone();
+            room.owner = next.uin;
+            frames.push(NtfChangeMatchRoomOwner { old_seat: gone.seat, new_seat: next.seat, password: room.password.clone() }.frame()?);
+        }
+        for f in frames {
+            self.notify(id, None, &f);
+        }
+        Ok(Some(id))
+    }
+}
+
+impl ZoneService {
+    /// Where clients connect for a match, from `[dedicated_server]`. `None` when it is off or
+    /// its key file cannot be read.
+    pub fn ds_info(&self) -> Option<GameServerInfo> {
+        let ds = &self.cfg.dedicated_server;
+        if !ds.enabled {
+            return None;
+        }
+        let key = match ds.key_bytes() {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("[af-server] dedicated_server: {e}");
+                return None;
+            }
+        };
+        let host = if ds.host.is_empty() { self.cfg.server.host.to_string() } else { ds.host.clone() };
+        let ip = if ds.use_domain { 0 } else { host.parse::<Ipv4Addr>().map(wire_ip).unwrap_or(0) };
+        Some(GameServerInfo { ip, port: ds.port, ds_key: key, domain: if ds.use_domain { host } else { String::new() }, use_domain: ds.use_domain })
+    }
+
+    /// Drop a disconnected player from their room.
+    pub fn on_disconnect(&mut self, uin: u32) {
+        if let Err(e) = self.rooms.leave(uin, 0) {
+            eprintln!("[af-server] uin {uin}: leaving room on disconnect failed: {e}");
+        }
+    }
+
+    pub fn handle_room(&mut self, c: &mut Client, req: &ClientFrame) -> Result<Vec<AppFrame>> {
+        let body = &req.frame.body;
+        let uin = c.uin;
+        let nickname = {
+            self.ensure_session(c)?;
+            c.session.as_ref().and_then(|s| s.state.nickname.clone()).unwrap_or_default()
+        };
+        match req.frame.cmd {
+            cmd::REQ_SWITCHLOCALCHANNEL => {
+                let r: ReqSwitchLocalChannel = decode(body)?;
+                // One sub-channel per main channel; any request lands in sub-channel 1.
+                let sub = if r.0 == 0 || r.0 == u32::MAX { 1 } else { r.0 };
+                eprintln!("[af-server] A12E uin={uin} sub_channel={:#x} -> {sub}", r.0);
+                Ok(vec![ResSwitchLocalChannel { result: err::ZONE_SUCC, sub_channel_id: sub }.frame()?])
+            }
+            cmd::REQ_MATCHROOMLIST => {
+                let r: ReqMatchRoomList = decode(body)?;
+                let start = usize::try_from(r.start_index).unwrap_or(0);
+                let count = usize::try_from(r.room_count).unwrap_or(32).clamp(1, 32);
+                let all: Vec<&Room> = self
+                    .rooms
+                    .rooms
+                    .values()
+                    .filter(|room| r.filter.mode_id <= 0 || room.settings.mode_id == r.filter.mode_id)
+                    .filter(|room| r.filter.map_id <= 0 || room.settings.map_id == r.filter.map_id)
+                    .collect();
+                let rooms = all.iter().skip(start).take(count).map(|room| room.basic()).collect();
+                Ok(vec![ResMatchRoomList { result: err::ZONE_SUCC, total_room_num: all.len() as i16, rooms }.frame()?])
+            }
+            cmd::REQ_CREATEMATCHROOM => {
+                let r: ReqCreateMatchRoom = decode(body)?;
+                let mut out = self.leave_first(uin)?;
+                eprintln!(
+                    "[af-server] A10A uin={uin} name={:?} mode={:#x} map={} {:?} fighters={} observers={}",
+                    r.name, r.settings.mode_id, r.settings.map_id, r.settings.map_string, r.fighter_capacity, r.observer_capacity
+                );
+                let info = self.rooms.create(uin, nickname, r).info();
+                out.push(ResCreateMatchRoom(err::ZONE_SUCC).frame()?);
+                out.push(ResEnterMatchRoom { result: err::ZONE_SUCC, room: info }.frame()?);
+                Ok(out)
+            }
+            cmd::REQ_ENTERMATCHROOMBYID => {
+                let r: ReqEnterMatchRoomById = decode(body)?;
+                self.enter(uin, nickname, r.room_id, Some(&r.password))
+            }
+            cmd::REQ_ENTERMATCHROOMQUICKLY => {
+                // Mode filter only; the request's map list is ignored.
+                let mut rd = af_tdr::Reader::new(body);
+                let name = rd.string(64).unwrap_or_default();
+                let settings = MatchSettings::decode(&mut rd).unwrap_or_default();
+                let fighters = rd.u8().unwrap_or(8);
+                let observers = rd.u8().unwrap_or(0);
+                let found = self
+                    .rooms
+                    .rooms
+                    .values()
+                    .find(|room| room.password.is_empty() && room.settings.mode_id == settings.mode_id && room.free_seat().is_some() && room.member(uin).is_none())
+                    .map(|room| room.id);
+                match found {
+                    Some(id) => self.enter(uin, nickname, id, None),
+                    None => {
+                        let mut out = self.leave_first(uin)?;
+                        let req = ReqCreateMatchRoom { name, settings, fighter_capacity: fighters, observer_capacity: observers, password: String::new(), game_server: GameServerInfo::default() };
+                        let info = self.rooms.create(uin, nickname, req).info();
+                        out.push(ResEnterMatchRoom { result: err::ZONE_SUCC, room: info }.frame()?);
+                        Ok(out)
+                    }
+                }
+            }
+            cmd::REQ_LEAVEMATCHROOM => {
+                let r: ReqLeaveMatchRoom = decode(body)?;
+                let left = self.rooms.leave(uin, r.0)?;
+                let result = if left.is_some() { err::ZONE_SUCC } else { room_err::BADROOMID };
+                Ok(vec![ResLeaveMatchRoom { result, reason: r.0 }.frame()?])
+            }
+            cmd::REQ_CHANGEMATCHROOMCAMP => {
+                let r: ReqChangeMatchRoomCamp = decode(body)?;
+                let Some(&id) = self.rooms.by_uin.get(&uin) else {
+                    return Ok(vec![ResChangeMatchRoomCamp(room_err::BADROOMID).frame()?]);
+                };
+                let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
+                let old = room.member(uin).map_or(0, |m| m.seat);
+                let Some(new) = room.free_in(room.camp_seats(r.0)) else {
+                    return Ok(vec![ResChangeMatchRoomCamp(room_err::CHANNEL_ROOM_FULL).frame()?]);
+                };
+                if let Some(m) = room.member_mut(uin) {
+                    m.seat = new;
+                }
+                let ntf = NtfChangeMatchRoomCamp { old_seat: old, new_seat: new }.frame()?;
+                self.rooms.notify(id, Some(uin), &ntf);
+                Ok(vec![ResChangeMatchRoomCamp(err::ZONE_SUCC).frame()?, ntf])
+            }
+            cmd::REQ_SETREADYTOMATCH | REQ_SETREADYTOOBSERVE => {
+                let want = if req.frame.cmd == cmd::REQ_SETREADYTOMATCH { player::STATE_READY_TO_MATCH } else { STATE_READY_TO_OBSERVE };
+                let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(Vec::new()) };
+                let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
+                let Some(m) = room.member_mut(uin) else { return Ok(Vec::new()) };
+                // A second press takes the ready back.
+                m.state = if m.state == want { player::STATE_UNREADY } else { want };
+                let ntf = NtfSetReady { seat_index: m.seat, ready_state: m.state }.frame()?;
+                self.rooms.notify(id, Some(uin), &ntf);
+                Ok(vec![ntf])
+            }
+            cmd::REQ_SETMATCHSETTINGS => {
+                let r: ReqSetMatchSettings = decode(body)?;
+                let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(Vec::new()) };
+                let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
+                if room.owner != uin {
+                    return Ok(Vec::new());
+                }
+                room.settings = r.0.clone();
+                let ntf = NtfSetMatchSettings(r.0).frame()?;
+                self.rooms.notify(id, Some(uin), &ntf);
+                Ok(vec![ntf])
+            }
+            cmd::REQ_STARTMATCH => {
+                let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(vec![ResStartMatch(room_err::BADROOMID).frame()?]) };
+                if self.rooms.rooms.get(&id).is_some_and(|r| r.owner != uin) {
+                    return Ok(vec![ResStartMatch(room_err::BADROOMID).frame()?]);
+                }
+                let Some(ds) = self.ds_info() else {
+                    eprintln!("[af-server] A113 uin={uin}: no [dedicated_server] enabled, start refused");
+                    return Ok(vec![ResStartMatch(room_err::CANNOT_FIND_DSAGENT).frame()?]);
+                };
+                let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
+                room.playing = true;
+                for m in &mut room.members {
+                    m.state = player::STATE_IN_MATCH;
+                }
+                eprintln!(
+                    "[af-server] A113 uin={uin} room={id} -> A11A {}:{} ({} players)",
+                    if ds.use_domain { ds.domain.clone() } else { Ipv4Addr::from(ds.ip.to_le_bytes()).to_string() },
+                    ds.port,
+                    room.members.len()
+                );
+                let ntf = NtfStartMatch { result: err::ZONE_SUCC, ds }.frame()?;
+                self.rooms.notify(id, Some(uin), &ntf);
+                Ok(vec![ResStartMatch(err::ZONE_SUCC).frame()?, ntf])
+            }
+            cmd::REQ_JOINMATCH => {
+                let playing = self.rooms.room_of(uin).is_some_and(|r| r.playing);
+                match (playing, self.ds_info()) {
+                    (true, Some(ds)) => {
+                        let id = self.rooms.by_uin[&uin];
+                        if let Some(m) = self.rooms.rooms.get_mut(&id).and_then(|r| r.member_mut(uin)) {
+                            m.state = player::STATE_IN_MATCH;
+                        }
+                        Ok(vec![ResJoinMatch { result: err::ZONE_SUCC, ds }.frame()?])
+                    }
+                    (_, None) => Ok(vec![ResJoinMatch { result: room_err::CANNOT_FIND_DSAGENT, ds: GameServerInfo::default() }.frame()?]),
+                    (false, _) => Ok(vec![ResJoinMatch { result: room_err::BADROOMID, ds: GameServerInfo::default() }.frame()?]),
+                }
+            }
+            cmd::REQ_QUITMATCH => {
+                if let Some(&id) = self.rooms.by_uin.get(&uin)
+                    && let Some(room) = self.rooms.rooms.get_mut(&id)
+                {
+                    if let Some(m) = room.member_mut(uin) {
+                        m.state = player::STATE_UNREADY;
+                    }
+                    if !room.members.iter().any(|m| m.state == player::STATE_IN_MATCH) {
+                        room.playing = false;
+                    }
+                }
+                Ok(vec![ResQuitMatch(err::ZONE_SUCC).frame()?])
+            }
+            cmd::REQ_SETINMATCH => {
+                let r: ReqSetInMatch = decode(body)?;
+                let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(Vec::new()) };
+                let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
+                let Some(m) = room.member_mut(uin) else { return Ok(Vec::new()) };
+                m.state = if r.0 != 0 { player::STATE_IN_MATCH } else { player::STATE_UNREADY };
+                let ntf = NtfSetInMatch(m.seat).frame()?;
+                self.rooms.notify(id, Some(uin), &ntf);
+                Ok(Vec::new())
+            }
+            other => Err(ZoneError::Unhandled(other)),
+        }
+    }
+
+    /// Leave the current room before creating or entering another (the leaver gets A108).
+    fn leave_first(&mut self, uin: u32) -> Result<Vec<AppFrame>> {
+        Ok(match self.rooms.leave(uin, 0)? {
+            Some(_) => vec![ResLeaveMatchRoom { result: err::ZONE_SUCC, reason: 0 }.frame()?],
+            None => Vec::new(),
+        })
+    }
+
+    fn enter(&mut self, uin: u32, nickname: String, id: u64, password: Option<&str>) -> Result<Vec<AppFrame>> {
+        let fail = |code: u16| -> Result<Vec<AppFrame>> { Ok(vec![ResEnterMatchRoom { result: code, room: MatchRoomInfo::default() }.frame()?]) };
+        if self.rooms.room_of(uin).is_some_and(|r| r.id == id) {
+            let info = self.rooms.rooms[&id].info();
+            return Ok(vec![ResEnterMatchRoom { result: err::ZONE_SUCC, room: info }.frame()?]);
+        }
+        let Some(room) = self.rooms.rooms.get(&id) else { return fail(room_err::BADROOMID) };
+        if let Some(p) = password
+            && !room.password.is_empty()
+            && room.password != p
+        {
+            return fail(if p.is_empty() { room_err::ROOM_NEED_PWD } else { room_err::ROOM_PWD_ERROR });
+        }
+        let Some(seat) = room.free_seat() else { return fail(room_err::CHANNEL_ROOM_FULL) };
+        let mut out = self.leave_first(uin)?;
+        let room = self.rooms.rooms.get_mut(&id).expect("room checked above");
+        let member = Member { uin, nickname, seat, state: player::STATE_UNREADY };
+        let ntf = NtfEnterMatchRoom(room.player_info(&member)).frame()?;
+        room.members.push(member);
+        let info = room.info();
+        self.rooms.by_uin.insert(uin, id);
+        self.rooms.notify(id, Some(uin), &ntf);
+        eprintln!("[af-server] A103 uin={uin} entered room {id} seat {seat}");
+        out.push(ResEnterMatchRoom { result: err::ZONE_SUCC, room: info }.frame()?);
+        Ok(out)
+    }
+}
+
+fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
+    T::from_bytes(body).map_err(|source| ZoneError::Decode { name: T::SPEC.name, source })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use af_tdr::frame::ClientFrame;
+
+    fn svc(ds: &str) -> ZoneService {
+        let cfg = af_config::ServerToml::parse(&format!("[game]\nverify_protocol = \"off\"\n[server]\nhost = \"10.0.0.2\"\n{ds}")).unwrap();
+        let catalog = af_catalog::Catalog::from_plaintext(crate::tests::ITEMS, crate::tests::COMMS).unwrap();
+        ZoneService::new(cfg, catalog, af_store::Store::in_memory().unwrap())
+    }
+
+    fn player(z: &mut ZoneService, uin: u32, nick: &str) -> Client {
+        let mut c = Client::new(uin);
+        z.ensure_session(&mut c).unwrap();
+        c.session.as_mut().unwrap().state.nickname = Some(nick.into());
+        c
+    }
+
+    fn send<M: TdrStruct>(z: &mut ZoneService, c: &mut Client, cmd: u16, m: &M) -> Vec<AppFrame> {
+        let req = ClientFrame { seq: 1, frame: AppFrame::zone(cmd, m.to_bytes().unwrap()) };
+        z.handle_client(c, &req).unwrap()
+    }
+
+    fn cmds(f: &[AppFrame]) -> Vec<u16> {
+        f.iter().map(|f| f.cmd).collect()
+    }
+
+    fn create(z: &mut ZoneService, c: &mut Client) -> u64 {
+        let req = ReqCreateMatchRoom {
+            name: "room".into(),
+            settings: MatchSettings { mode_id: 2, map_id: 22, ..Default::default() },
+            fighter_capacity: 8,
+            observer_capacity: 2,
+            ..Default::default()
+        };
+        let out = send(z, c, cmd::REQ_CREATEMATCHROOM, &req);
+        assert_eq!(cmds(&out), [cmd::RES_CREATEMATCHROOM, cmd::RES_ENTERMATCHROOM]);
+        let res = ResEnterMatchRoom::from_bytes(&out[1].body).unwrap();
+        assert_eq!(res.result, err::ZONE_SUCC);
+        assert_eq!(res.room.players.len(), 1);
+        assert_eq!(res.room.players[0].flags, player::FLAG_ROOM_OWNER);
+        res.room.room_id
+    }
+
+    #[test]
+    fn switch_channel_answers_with_sub_channel_1() {
+        let mut z = svc("");
+        let mut a = player(&mut z, 10001, "Ana");
+        let out = send(&mut z, &mut a, cmd::REQ_SWITCHLOCALCHANNEL, &ReqSwitchLocalChannel(u32::MAX));
+        let r = ResSwitchLocalChannel::from_bytes(&out[0].body).unwrap();
+        assert_eq!((out[0].cmd, r.result, r.sub_channel_id), (cmd::RES_SWITCHLOCALCHANNEL, err::ZONE_SUCC, 1));
+    }
+
+    #[test]
+    fn create_list_enter_leave() {
+        let mut z = svc("");
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut b = player(&mut z, 10002, "Ben");
+        let id = create(&mut z, &mut a);
+
+        let out = send(&mut z, &mut b, cmd::REQ_MATCHROOMLIST, &ReqMatchRoomList { room_count: 10, ..Default::default() });
+        let list = ResMatchRoomList::from_bytes(&out[0].body).unwrap();
+        assert_eq!((list.total_room_num, list.rooms[0].id, list.rooms[0].owner_name.as_str()), (1, id, "Ana"));
+
+        let out = send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, ..Default::default() });
+        let res = ResEnterMatchRoom::from_bytes(&out[0].body).unwrap();
+        assert_eq!((res.result, res.room.players.len(), res.room.players[1].seat_index), (err::ZONE_SUCC, 2, 1));
+        let pushed = z.rooms.take_outbox(10001);
+        assert_eq!(cmds(&pushed), [cmd::NTF_ENTERMATCHROOM]);
+        assert_eq!(NtfEnterMatchRoom::from_bytes(&pushed[0].body).unwrap().0.nickname, "Ben");
+
+        // The owner leaves: Ben gets A109 and becomes owner (A10C).
+        let out = send(&mut z, &mut a, cmd::REQ_LEAVEMATCHROOM, &ReqLeaveMatchRoom(0));
+        assert_eq!(ResLeaveMatchRoom::from_bytes(&out[0].body).unwrap().result, err::ZONE_SUCC);
+        assert_eq!(cmds(&z.rooms.take_outbox(10002)), [cmd::NTF_LEAVEMATCHROOM, cmd::NTF_CHANGEMATCHROOMOWNER]);
+        assert_eq!(z.rooms.room_of(10002).unwrap().owner, 10002);
+
+        z.on_disconnect(10002);
+        assert!(z.rooms.is_empty());
+    }
+
+    #[test]
+    fn password_and_missing_room() {
+        let mut z = svc("");
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut b = player(&mut z, 10002, "Ben");
+        let req = ReqCreateMatchRoom { name: "x".into(), fighter_capacity: 4, password: "pw".into(), ..Default::default() };
+        send(&mut z, &mut a, cmd::REQ_CREATEMATCHROOM, &req);
+        let id = z.rooms.room_of(10001).unwrap().id;
+        let code = |out: Vec<AppFrame>| ResEnterMatchRoom::from_bytes(&out[0].body).unwrap().result;
+        assert_eq!(code(send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, ..Default::default() })), room_err::ROOM_NEED_PWD);
+        assert_eq!(code(send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, password: "no".into(), is_tracing: 0 })), room_err::ROOM_PWD_ERROR);
+        assert_eq!(code(send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: 99, ..Default::default() })), room_err::BADROOMID);
+        assert_eq!(code(send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, password: "pw".into(), is_tracing: 0 })), err::ZONE_SUCC);
+    }
+
+    #[test]
+    fn start_without_dedicated_server_is_refused() {
+        let mut z = svc("");
+        let mut a = player(&mut z, 10001, "Ana");
+        create(&mut z, &mut a);
+        let out = send(&mut z, &mut a, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+        assert_eq!(ResStartMatch::from_bytes(&out[0].body).unwrap().0, room_err::CANNOT_FIND_DSAGENT);
+    }
+
+    #[test]
+    fn start_hands_every_member_to_the_dedicated_server() {
+        let mut z = svc("[dedicated_server]\nenabled = true\nhost = \"192.168.70.78\"\nport = 7790\nkey = \"000102030405060708090a0b0c0d0e0f\"\n");
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut b = player(&mut z, 10002, "Ben");
+        let id = create(&mut z, &mut a);
+        send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, ..Default::default() });
+        z.rooms.take_outbox(10001);
+
+        // Only the owner can start.
+        let out = send(&mut z, &mut b, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+        assert_ne!(ResStartMatch::from_bytes(&out[0].body).unwrap().0, err::ZONE_SUCC);
+
+        let out = send(&mut z, &mut a, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+        assert_eq!(cmds(&out), [cmd::RES_STARTMATCH, cmd::NTF_STARTMATCH]);
+        let ntf = NtfStartMatch::from_bytes(&out[1].body).unwrap();
+        assert_eq!(ntf.result, err::ZONE_SUCC);
+        assert_eq!(ntf.ds.ip, wire_ip("192.168.70.78".parse().unwrap()));
+        assert_eq!(ntf.ds.port, 7790);
+        assert_eq!(ntf.ds.ds_key[15], 15);
+        assert_eq!(cmds(&z.rooms.take_outbox(10002)), [cmd::NTF_STARTMATCH]);
+
+        // A late joiner gets the same server.
+        let mut c = player(&mut z, 10003, "Cy");
+        send(&mut z, &mut c, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, ..Default::default() });
+        let out = send(&mut z, &mut c, cmd::REQ_JOINMATCH, &ReqJoinMatch(0));
+        let r = ResJoinMatch::from_bytes(&out[0].body).unwrap();
+        assert_eq!((r.result, r.ds.port), (err::ZONE_SUCC, 7790));
+    }
+
+    #[test]
+    fn camp_change_moves_to_the_other_half() {
+        let mut z = svc("");
+        let mut a = player(&mut z, 10001, "Ana");
+        create(&mut z, &mut a);
+        let out = send(&mut z, &mut a, cmd::REQ_CHANGEMATCHROOMCAMP, &ReqChangeMatchRoomCamp(0));
+        assert_eq!(cmds(&out), [cmd::RES_CHANGEMATCHROOMCAMP, cmd::NTF_CHANGEMATCHROOMCAMP]);
+        let n = NtfChangeMatchRoomCamp::from_bytes(&out[1].body).unwrap();
+        assert_eq!((n.old_seat, n.new_seat), (0, 4));
+    }
+}
