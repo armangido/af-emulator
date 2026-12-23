@@ -25,21 +25,36 @@ Behaviour is taken from the game's own files, not guessed:
 | Item slots, repair type/price, durability, can-unequip, droppable | `TGame/Config/DefaultItemLibrary.ini` (AES-128-ECB + zlib), read by `af-catalog` |
 | Prices, validity periods, bundles, currency | `TGame/Config/DefaultCommodityLibrary.ini` |
 | Zone list (GEO) layouts | `TGame/TDR/proto_c2geo.tdr`, checked the same way |
-| Connection layer: TPDU base, AUTH/SYN/SYNACK/CHGSKEY/IDENT/RELAY extensions, AP ticket auth | the tconnd metalib compiled into Tencent's `ProtocalHandler.dll` (see below) |
-| Launcher role query (TACC) and server list (DIR) | the metalibs compiled into Tencent's `tacc_2_1.dll` and `DirInfo3_0.dll` |
-| Wire framing, GID projection, PropInfo display rules, cipher details, login order | live-verified Python code paths, cited in each module |
+| Connection layer: TPDU base, AUTH/SYN/SYNACK/CHGSKEY/IDENT/RELAY extensions, AP ticket auth | the tconnd metalib compiled into PH's own `Binaries/Win32/ProtocalHandler.dll` (see below) |
+| Launcher role query (TACC) and server list (DIR) | PH's own `TCLS/config/tacc_client_protocol.tdr`, `tacc_2_1.dll` and `DirInfo3_0.dll` |
+| AUTH handshake (DH group, AP cipher), TPDU mode-3 cipher | the code in PH's own `TCLS/Tenio/TCLS.dll`, `ProtocalHandler.dll` and `tacc_2_1.dll` (see below) |
+| Wire framing, GID projection, PropInfo display rules, login order, A001 `0x0401` | live-verified Python code paths, cited in each module |
 
 Checked on the owner's Linux server copy of the PH client (`proto_c2zn.tdr` SHA-256
 `712d4eeb…58d2`, `proto_c2geo.tdr` `92476cbf…0f22`): 54 structs, 257 fields and 107 macros,
 zero mismatches.
 
-The Linux server's PH copy has `TGame.exe` but not its `TCLS` folder, so PH's own
-`ProtocalHandler.dll`, `tacc_2_1.dll` and `DirInfo3_0.dll` are not there. The connection-layer
-layouts were read from the same Tencent libraries in the Ni Zhan client on that server (tconnd
-2.3.11 `tqqapi`): `TPDUBase`, `TPDUExtSyn/SynAck/ChgSkey/Ident/Relay/AuthInfo`, `TApAuthInfo`,
-`TQQUnifiedSig`, `TACCCliPkg`, `GetDirTreeRsp`. Every byte the Python server proved live matches
-those tables. The four ciphers (AP, TPDU mode 3 and 4, QQ TEA) were cross-checked against the
-Python implementation in both directions.
+### Connection layer, checked against PH's own Tencent files
+
+The Linux server's PH copy has `TGame.exe` but not its `TCLS` folder. PH's own connection files
+were taken from the owner's full Windows copy of the client (whose
+`TGame.exe.bak` is byte-identical to the Linux `TGame.exe`, SHA-256 `e73defdb…0ede3`) and
+compared with the Ni Zhan copies the first version of this layer was read from:
+
+| PH file (SHA-256) | Compared with Ni Zhan | Result |
+|---|---|---|
+| `TCLS/config/tacc_client_protocol.tdr` (`141130db…6b9d`) | TACC metalib in Ni Zhan's `tacc_2_1.dll` | byte-identical |
+| `DirInfo3_0.dll` (`7fa52c54…42dd`) metalib | Ni Zhan `DirInfo3_0.dll` metalib | byte-identical |
+| `tacc_2_1.dll` (`1019623b…6899`) old-base TPDU metalib | Ni Zhan `tacc_2_1.dll` | byte-identical |
+| `ProtocalHandler.dll` (`36188914…7ee9`) tconnd metalib | Ni Zhan `ProtocalHandler.dll` | same except `TQQ_UNIFIED_MAX_SIGN_LEN` 1024 vs 256 (QQ unified auth only; the server takes AP auth) |
+| `TCLS/Tenio/TCLS.dll` (`3ff351e0…8d56`) DH-key and AP AES functions | Ni Zhan `TCLS.dll` | same DH prime; 163 + 145 instructions identical after address normalisation |
+| `ProtocalHandler.dll`, `tacc_2_1.dll` mode-3 AES functions | Ni Zhan builds | 157 + 157 instructions identical |
+
+So no wire format or cipher changed; the Rust code stands as written. The four ciphers (AP, TPDU
+mode 3 and 4, QQ TEA) were also cross-checked against the Python implementation in both
+directions. PH's version-server metalib (`ver_30.dll`) has an older `ClientCommCfg` than Ni
+Zhan's, but the server's VERSION reply only echoes the client's 65-byte request, so it is not
+affected.
 
 Differences from the Python server that come from the binary data:
 
@@ -62,14 +77,21 @@ Differences from the Python server that come from the binary data:
 Still inferred, to confirm in a live session:
 
 * The repair price formula. The client computes it in the UnrealScript event
-  `GetCurrentRepairPriceValue` (compressed `UTGame.u`); the native renew handlers in TGame.exe
+  `GetCurrentRepairPriceValue` (encrypted `UTGame.u`); the native renew handlers in TGame.exe
   are obfuscated. The server charges `ceil(nRepairPrice × missing / DurableMax)`.
 * Whether the client needs the `A00A` follow-up after `A50C`/`A50A` (sent, with `OpType = MOD`).
 * `ResDropProp.AddGP` is sent as 0.
-* A001 result `0x0401` for an account without a nickname. It is not a metalib macro; the Python
-  server traced the client's login error routing to the create-character screen with it.
+* A001 result `0x0401` for an account without a nickname. It is not a metalib macro. The Python
+  server's live tests found that `GfxMovie_Loading`/`TGameAction_Login` routes it to the
+  create-character screen. That routing lives in the script packages, which are encrypted in PH
+  (no UE3 package tag; the `.int` files are encrypted too), and the native handler
+  `UTGOnlineClient::HandleMessage_Response_Login` sits in TGame.exe's obfuscated `.xdat1`
+  section, so neither could be read statically yet.
 * The login publish order (A005 without role, A006, A005 with role, A00A, FF13, only after FF05)
-  and the first-character order (A003 and A005, A006 only after A146/A147).
+  and the first-character order (A003 and A005, A006 only after A146/A147). TGame.exe confirms
+  native handlers for each of these messages (login, CheckNickName, CreateAccount,
+  ChangeLoginRole, NtfPlayerInfo, ZoneHints, channel lists, online time, daily notice, season
+  times), but not the order it needs them in.
 
 ## Layout
 
