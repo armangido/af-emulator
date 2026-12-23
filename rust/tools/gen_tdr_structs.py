@@ -1,10 +1,11 @@
 """Generate Rust TdrStruct code from a PH metalib.
 
-    python3 gen_tdr_structs.py proto_c2zn.tdr OUT.rs PREFIX STRUCT...
+    python3 gen_tdr_structs.py proto_c2zn.tdr OUT.rs PREFIX [--extern NAME=rust::path ...] STRUCT...
 
 Emits each named struct and every struct it nests, with field order, TDR types, capacities and
 refer links exactly as compiled, an `impl Message` for structs whose name matches an `ID_` macro,
-and `<PREFIX>_SPECS` / `<PREFIX>_MACROS` for `af_proto::verify`. Used for rust/crates/af-proto/src/clan.rs.
+and `<PREFIX>_SPECS` / `<PREFIX>_MACROS` for `af_proto::verify`. `--extern` reuses a struct that
+already exists elsewhere in af-proto instead of emitting it again. Used for clan.rs and friend.rs.
 """
 import os, re, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -12,7 +13,14 @@ import tdrlib
 from tdrlib import B, SH, FS, NONE
 
 LIB, OUT, PREFIX = sys.argv[1], sys.argv[2], sys.argv[3]
-WANT = sys.argv[4:]
+WANT, EXTERN = [], {}
+_args = sys.argv[4:]
+while _args:
+    a = _args.pop(0)
+    if a == '--extern':
+        k, v = _args.pop(0).split('=', 1); EXTERN[k] = v
+    else:
+        WANT.append(a)
 L = tdrlib.Lib(LIB); d = L.d
 
 def txt(p):
@@ -57,7 +65,7 @@ def fields(name):
 
 order = []; seen = set()
 def visit(n):
-    if n in seen: return
+    if n in seen or n in EXTERN: return
     seen.add(n)
     _, fs = fields(n)
     for f in fs:
@@ -72,7 +80,7 @@ def rtype(f):
     if t in SCALAR: base = SCALAR[t][0]
     elif t == 15: base = 'TdrDateTime'
     elif t == 21: base = 'String'
-    else: base = f['nested']
+    else: base = EXTERN.get(f['nested'], f['nested'])
     return f'Vec<{base}>' if f['cap'] > 1 else base
 
 def enc_one(f, expr):
@@ -87,14 +95,14 @@ def dec_one(f):
     if t in SCALAR: return f'r.{SCALAR[t][1]}()?'
     if t == 15: return 'TdrDateTime::from_wire(r.bytes(8)?.try_into().expect("8 bytes"))'
     if t == 21: return f'r.string({f["strcap"]})?'
-    return f'{f["nested"]}::decode(r)?'
+    return f'{EXTERN.get(f["nested"], f["nested"])}::decode(r)?'
 
 def default_of(f):
     t = f['ty']
     if t in SCALAR: return '0'
     if t == 15: return 'TdrDateTime::default()'
     if t == 21: return 'String::new()'
-    return f'{f["nested"]}::default()'
+    return f'{EXTERN.get(f["nested"], f["nested"])}::default()'
 
 def lit(f):
     r = f'Some("{f["refer"]}")' if f['refer'] else 'None'

@@ -6,6 +6,7 @@
 //! TDR types, capacities, offsets, refer-count links and command IDs still match the binary.
 
 pub mod clan;
+pub mod friend;
 pub mod geo;
 pub mod ids;
 pub mod login;

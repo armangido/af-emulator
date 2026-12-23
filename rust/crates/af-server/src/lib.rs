@@ -6,6 +6,7 @@
 
 pub mod boot;
 pub mod clans;
+pub mod friends;
 pub mod lobby;
 pub mod net;
 pub mod rooms;
@@ -52,6 +53,8 @@ pub struct ZoneService {
     pub rooms: rooms::Rooms,
     /// UINs with a live zone connection.
     pub online: std::collections::HashSet<u32>,
+    /// Friend requests and room invites waiting for an answer.
+    pub pending: friends::Pending,
 }
 
 fn system_now() -> i64 {
@@ -75,7 +78,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default() }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default() }
     }
 
     pub(crate) fn now(&self) -> i64 {
