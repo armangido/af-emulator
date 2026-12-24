@@ -148,11 +148,13 @@ lobby_port = 7791       # TCP port where the Linux server takes the players (NZQ
 
 `secret` turns on **join tickets**: every player gets an own random key, and the Linux server only lets in the players this server sent, with the name, rank and items stored here. Nobody can join under someone else's account. Put the same text in the first line of the Linux server's `NZQQ_AFPH_LOBBY_SECRET_FILE`. It needs at least 16 characters and no spaces; `openssl rand -hex 24` makes a good one. Keep it private like `PRIVATE.PEM`.
 
-If Start says that no game server was found, look at this server's log: it names the reason, for example a wrong secret, a closed `lobby_port`, or another room that is still playing (the Linux server runs one match at a time).
+If Start says that no game server was found, look at this server's log: it names the reason, for example a wrong secret, a closed `lobby_port`, or another room that is still playing (a single Linux server runs one match at a time).
 
 Without `secret` all players share one key (`key`, all zeros by default). The Linux server accepts that only with `NZQQ_AFPH_OPEN_LOGIN=1`, which is meant for private tests: anybody who can reach it can join under any name.
 
-The dedicated server plays the map it was started with; the room's own map choice is not passed to it yet.
+**Many rooms at once:** run `tools/afph/afph_lobbies.py` of the Linux server instead of a single server, with the same `secret` and `lobby_port`. It starts an own match for every room, on the room's map, and this server sends the players to that match's port. Open the match ports (its `PORTS`, UDP) on the Linux computer; `port` above is then not used.
+
+A single dedicated server plays the map it was started with and ignores the room's map choice.
 
 ## R7. Point the game client at your server (TCLS config)
 

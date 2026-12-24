@@ -160,8 +160,9 @@ The client encrypts its UDP link with whatever key the lobby sends (TGame.exe so
 player's name, camp, experience and items on the Linux server first; the protocol is described in that file. Start and
 late join fail when the server does not confirm. A player who joins the same match again keeps the key. The clan name is not sent yet.
 Without a secret everybody gets `key` or `key_file` (all zeros by default), which fits the Windows dedicated-server path of the
-Python server and a Linux server with open login. The server runs the map it was started with; the room's map
-choice is not passed to it yet.
+Python server and a Linux server with open login. A new match also sends the
+room's mode, map, flags and player limit. The Linux server's lobby manager (`tools/afph/afph_lobbies.py`) starts an own match for
+each room with them and answers with its UDP port, which goes to the clients. A single server ignores them and plays its own map.
 
 Inferred, not read from the game: A10B is followed by A105 for the creator (Python live result),
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
