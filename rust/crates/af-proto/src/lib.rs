@@ -10,6 +10,7 @@ pub mod friend;
 pub mod geo;
 pub mod ids;
 pub mod login;
+pub mod match_results;
 pub mod messages;
 pub mod room;
 pub mod verify;
