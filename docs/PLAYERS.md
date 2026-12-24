@@ -96,7 +96,7 @@ Instead of `auto_register`, you can make the account on the server's own web pag
 `serve` also starts a small web site on this PC, at <http://127.0.0.1:8080>:
 
 - **<http://127.0.0.1:8080/register>** creates a game account: pick a login name (3-24 letters, digits, `.`, `_` or `-`) and a password (8-72 characters).
-- **<http://127.0.0.1:8080/admin>** is the admin panel: who is online, every account, new passwords, and turning an account's logins off or on. It stays off until you set a password for it in `server.toml`:
+- **<http://127.0.0.1:8080/admin>** is the admin panel: who is online, every account, new passwords, turning an account's logins off or on, and for each player their wallet, items and gifts, with an activity log that can undo changes. Wallets and items can only be changed while that player is out of the game. It stays off until you set a password for it in `server.toml`:
 
 ```toml
 [web]
@@ -124,7 +124,7 @@ registration_access = "lan"   # this PC and home network addresses
 
 ## What works today
 
-Login, your character name, inventory (equip, take off, drop, repair, extend), the Mall, channels, rooms, clans and friends, the account registration page and the admin panel. Your accounts and items are kept in `server\assaultfire_accounts.sqlite3`.
+Login, your character name, inventory (equip, take off, drop, repair, extend), the Mall, channels, rooms, clans and friends, chat and mail, the account registration page and the admin panel. Your accounts and items are kept in `server\assaultfire_accounts.sqlite3`.
 
 Not yet: playing a match needs a separate dedicated game server (see [OPERATORS.md](OPERATORS.md#dedicated-game-server)); without one, **Start** in a room says no game server was found. Chat, mail and gifts, match results and experience, records, achievements and missions are not in the builds yet. [rust/README.md](../rust/README.md) has the full list.
 

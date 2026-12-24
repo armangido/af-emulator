@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use af_config::{WebAccess, WebConfig};
+use af_store::admin::{LogEntry, Undo};
+use af_store::mail::GiftLine;
 
 use crate::net::Shared;
 
@@ -28,6 +30,7 @@ const ADMIN_SESSION: Duration = Duration::from_secs(8 * 3600);
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const LOGIN_FAILURES: usize = 5;
 const COOKIE: &str = "af_admin";
+const NAV: &str = "<p><a href=\"/admin\">Accounts</a> | <a href=\"/admin/log\">Activity log</a></p>";
 
 /// Is a visitor at `ip` allowed by `access`?
 pub fn allowed(ip: IpAddr, access: WebAccess) -> bool {
@@ -366,6 +369,7 @@ impl Web {
             Ok(acc) => {
                 self.state().registrations.entry(peer).or_default().push(Instant::now());
                 eprintln!("[af-server] WEB registered {} (uin {}) from {peer}", acc.username, acc.uin);
+                self.log(peer, "register", acc.uin, &format!("registered {} on the registration page", acc.username), &Undo::Created);
                 register_page(
                     "",
                     "",
@@ -387,6 +391,8 @@ impl Web {
             ("POST", "/admin/login") => self.admin_login(req, peer, password),
             (_, _) if session.is_none() => login_page(""),
             ("GET", "/admin") => self.dashboard(req, session.as_deref().unwrap_or("")),
+            ("GET", "/admin/player") => self.player_page(req, session.as_deref().unwrap_or("")),
+            ("GET", "/admin/log") => self.log_page(req, session.as_deref().unwrap_or("")),
             ("POST", p) => {
                 let token = session.unwrap_or_default();
                 let form = req.form();
@@ -429,33 +435,63 @@ impl Web {
 
     fn admin_action(&self, path: &str, form: &[(String, String)], token: &str, peer: IpAddr) -> Response {
         let uin: u32 = field(form, "uin").parse().unwrap_or(0);
+        let back = |msg: &str| {
+            let to = if field(form, "back") == "player" { format!("/admin/player?uin={uin}&") } else if field(form, "back") == "log" { "/admin/log?".into() } else { "/admin?".into() };
+            Response::redirect(&format!("{to}msg={}", url_encode(msg)))
+        };
         let msg = match path {
             "/admin/logout" => {
                 self.state().admins.remove(token);
                 return Response::redirect("/admin").with_header("Set-Cookie", format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0"));
             }
-            "/admin/accounts/create" => match self.sessions().create_account(field(form, "username").trim(), field(form, "password")) {
-                Ok(a) => format!("Created {} (UIN {}).", a.username, a.uin),
-                Err(e) => format!("Not created: {e}"),
-            },
-            "/admin/accounts/password" => match self.sessions().set_password(uin, field(form, "password")) {
-                Ok(true) => format!("New password set for UIN {uin}."),
-                Ok(false) => format!("No account with UIN {uin}."),
-                Err(e) => format!("Password not changed: {e}"),
-            },
-            "/admin/accounts/status" => {
-                let active = field(form, "active") == "1";
-                match self.sessions().set_account_status(uin, active) {
-                    Ok(true) if active => format!("UIN {uin} can log in again."),
-                    Ok(true) => format!("UIN {uin} can no longer log in. A player who is in the game now stays connected until they leave."),
-                    Ok(false) => format!("No account with UIN {uin}."),
-                    Err(e) => format!("Not changed: {e}"),
+            "/admin/accounts/create" => {
+                let made = self.sessions().create_account(field(form, "username").trim(), field(form, "password"));
+                match made {
+                    Ok(a) => {
+                        self.log(peer, "create", a.uin, &format!("created account {}", a.username), &Undo::Created);
+                        format!("Created {} (UIN {}).", a.username, a.uin)
+                    }
+                    Err(e) => format!("Not created: {e}"),
                 }
             }
+            "/admin/accounts/password" => {
+                let set = self.sessions().set_password(uin, field(form, "password"));
+                match set {
+                    Ok(true) => {
+                        self.log(peer, "password", uin, "set a new password", &Undo::None);
+                        format!("New password set for UIN {uin}.")
+                    }
+                    Ok(false) => format!("No account with UIN {uin}."),
+                    Err(e) => format!("Password not changed: {e}"),
+                }
+            }
+            "/admin/accounts/status" => {
+                let active = field(form, "active") == "1";
+                let was = self.sessions().account_active(uin).ok().flatten();
+                let set = self.sessions().set_account_status(uin, active);
+                match (set, was) {
+                    (Ok(true), Some(was_active)) => {
+                        let what = if active { "turned logins on" } else { "turned logins off" };
+                        self.log(peer, "status", uin, what, &Undo::Status { was_active });
+                        if active {
+                            format!("UIN {uin} can log in again.")
+                        } else {
+                            format!("UIN {uin} can no longer log in. A player who is in the game now stays connected until they leave.")
+                        }
+                    }
+                    (Ok(_), _) => format!("No account with UIN {uin}."),
+                    (Err(e), _) => format!("Not changed: {e}"),
+                }
+            }
+            "/admin/wallet" => self.edit_wallet(uin, form, peer),
+            "/admin/items/add" => self.add_items(uin, field(form, "commodity"), peer),
+            "/admin/items/remove" => self.remove_item(uin, field(form, "gid").parse().unwrap_or(0), peer),
+            "/admin/gift" => self.send_gift(uin, field(form, "commodity"), field(form, "from"), peer),
+            "/admin/revert" => self.revert(field(form, "id").parse().unwrap_or(0), peer),
             _ => return page(404, "Admin panel", "<p>Not found.</p>"),
         };
         eprintln!("[af-server] WEB admin ({peer}): {msg}");
-        Response::redirect(&format!("/admin?msg={}", url_encode(&msg)))
+        back(&msg)
     }
 
     fn dashboard(&self, req: &Request, token: &str) -> Response {
@@ -474,6 +510,7 @@ impl Web {
         let up = self.started.elapsed().as_secs();
         let hidden = format!("<input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">");
         let mut b = String::new();
+        b.push_str(NAV);
         if let Some(m) = req.query_value("msg") {
             b.push_str(&format!("<p class=\"note\">{}</p>", esc(m)));
         }
@@ -505,7 +542,7 @@ impl Web {
         ));
         b.push_str(&format!(
             "<h2>Accounts</h2><form method=\"get\" action=\"/admin\"><input name=\"q\" value=\"{}\" placeholder=\"login name or character name\"> <button>Search</button></form>\
-             <table><tr><th>UIN</th><th>Login</th><th>Character</th><th>Status</th><th>Created</th><th>Last login</th><th>Registered from</th><th>Logins</th><th>New password</th></tr>",
+             <table><tr><th>UIN</th><th>Login</th><th>Character</th><th>Status</th><th>Created</th><th>Last login</th><th>Registered from</th><th>Logins</th><th>New password</th><th></th></tr>",
             esc(&search)
         ));
         for a in &accounts {
@@ -513,7 +550,8 @@ impl Web {
             b.push_str(&format!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>\
                  <td><form method=\"post\" action=\"/admin/accounts/status\">{hidden}<input type=\"hidden\" name=\"uin\" value=\"{}\"><input type=\"hidden\" name=\"active\" value=\"{}\"><button>{}</button></form></td>\
-                 <td><form method=\"post\" action=\"/admin/accounts/password\">{hidden}<input type=\"hidden\" name=\"uin\" value=\"{}\"><input name=\"password\" type=\"password\" required minlength=\"8\" maxlength=\"72\" autocomplete=\"new-password\"> <button>Set</button></form></td></tr>",
+                 <td><form method=\"post\" action=\"/admin/accounts/password\">{hidden}<input type=\"hidden\" name=\"uin\" value=\"{}\"><input name=\"password\" type=\"password\" required minlength=\"8\" maxlength=\"72\" autocomplete=\"new-password\"> <button>Set</button></form></td>\
+                 <td><a href=\"/admin/player?uin={}\">Wallet, items, gifts</a></td></tr>",
                 a.uin,
                 esc(&a.username),
                 esc(a.nickname.as_deref().unwrap_or("")),
@@ -525,6 +563,7 @@ impl Web {
                 if active { 0 } else { 1 },
                 if active { "Disable" } else { "Enable" },
                 a.uin,
+                a.uin,
             ));
         }
         b.push_str("</table>");
@@ -534,6 +573,388 @@ impl Web {
         b.push_str(&format!("<form method=\"post\" action=\"/admin/logout\">{hidden}<button>Sign out</button></form>"));
         page(200, "Admin panel", &b)
     }
+}
+
+
+/// Commodity choice from the "id:price index" field.
+fn parse_choice(v: &str) -> Option<(i32, usize)> {
+    let (c, i) = v.trim().split_once(':').unwrap_or((v.trim(), "0"));
+    Some((c.trim().parse().ok()?, i.trim().parse().ok()?))
+}
+
+/// The item's name, or the Mall name of a commodity that sells it, or its ID.
+fn item_label(catalog: &af_catalog::Catalog, id: i32) -> String {
+    catalog
+        .item(id)
+        .map(|i| i.name.clone())
+        .filter(|n| !n.is_empty())
+        .or_else(|| catalog.commodities.values().find(|c| c.item_ids.first() == Some(&id)).map(|c| c.name.clone()))
+        .unwrap_or_else(|| format!("item {id}"))
+}
+
+fn period_text(hours: i32) -> String {
+    match hours {
+        h if h <= 0 => "permanent".into(),
+        h if h % 24 == 0 => format!("{} day(s)", h / 24),
+        h => format!("{h} hour(s)"),
+    }
+}
+
+fn when(unix: i64) -> String {
+    let t = af_tdr::TdrDateTime::from_unix_utc(unix);
+    format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", t.year, t.month, t.day, t.hour, t.minute)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+const OFFLINE_ONLY: &str = "is in the game now. Wallets and items can only be changed while the player is offline, so the game doesn't overwrite the change when they leave. A gift works while they are online.";
+
+impl Web {
+    fn zone(&self) -> std::sync::MutexGuard<'_, crate::ZoneService> {
+        self.shared.zone.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Write one activity-log line; returns its ID (0 if the log could not be written).
+    fn log(&self, peer: IpAddr, action: &str, uin: u32, summary: &str, undo: &Undo) -> u64 {
+        match self.zone().store.log_admin(unix_now(), &peer.to_string(), action, uin, summary, undo) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("[af-server] WEB activity log write failed: {e}");
+                0
+            }
+        }
+    }
+
+    fn edit_wallet(&self, uin: u32, form: &[(String, String)], peer: IpAddr) -> String {
+        let parse = |k: &str| field(form, k).trim().parse::<u32>().ok().filter(|v| *v <= i32::MAX as u32);
+        let (Some(ap), Some(gp), Some(mp)) = (parse("ap"), parse("gp"), parse("mp")) else {
+            return "Wallet not changed: AP, GP and MP must be whole numbers from 0 to 2147483647.".into();
+        };
+        let mut z = self.zone();
+        if z.online.contains(&uin) {
+            return format!("Wallet not changed: UIN {uin} {OFFLINE_ONLY}");
+        }
+        let mut st = match z.store.load_player(uin) {
+            Ok(Some(st)) => st,
+            Ok(None) => return format!("UIN {uin} has not entered the game yet, so there is no wallet to change."),
+            Err(e) => return format!("Wallet not changed: {e}"),
+        };
+        let before = [st.wallet.ap, st.wallet.gp, st.wallet.mp];
+        st.wallet = af_game::Wallet { ap, gp, mp };
+        if let Err(e) = z.store.save_player(&st, &[], "admin-wallet") {
+            return format!("Wallet not changed: {e}");
+        }
+        drop(z);
+        let summary = format!("wallet AP {} GP {} MP {} -> AP {ap} GP {gp} MP {mp}", before[0], before[1], before[2]);
+        self.log(peer, "wallet", uin, &summary, &Undo::Wallet { before, after: [ap, gp, mp] });
+        format!("Wallet of UIN {uin} set to AP {ap}, GP {gp}, MP {mp}.")
+    }
+
+    fn add_items(&self, uin: u32, choice: &str, peer: IpAddr) -> String {
+        let Some((cid, idx)) = parse_choice(choice) else { return "Pick an item from the list (commodity ID and price option).".into() };
+        let mut z = self.zone();
+        if z.online.contains(&uin) {
+            return format!("Nothing added: UIN {uin} {OFFLINE_ONLY}");
+        }
+        let (name, item_ids, hours) = match z.catalog.commodity(cid) {
+            Some(c) if !c.item_ids.is_empty() => match c.period(idx) {
+                Some(h) => (c.name.clone(), c.item_ids.clone(), h),
+                None => return format!("Commodity {cid} has no price option {idx}."),
+            },
+            _ => return format!("Commodity {cid} is not in the game's catalog."),
+        };
+        let mut st = match z.store.load_player(uin) {
+            Ok(Some(st)) => st,
+            Ok(None) => return format!("UIN {uin} has not entered the game yet."),
+            Err(e) => return format!("Nothing added: {e}"),
+        };
+        let template = z.cfg.player.template_uin;
+        let props = af_game::shop::build_commodity_props(&mut st, &z.catalog, template, &item_ids, hours, unix_now());
+        st.props.extend(props.iter().cloned());
+        if let Err(e) = z.store.save_player(&st, &[], "admin-items") {
+            return format!("Nothing added: {e}");
+        }
+        drop(z);
+        let gids: Vec<u64> = props.iter().map(|p| p.gid).collect();
+        let summary = format!("added {name} ({cid}, {}), {} item(s)", period_text(hours), gids.len());
+        self.log(peer, "items", uin, &summary, &Undo::Added(gids));
+        format!("Added {name} ({}) to UIN {uin}'s storage.", period_text(hours))
+    }
+
+    fn remove_item(&self, uin: u32, gid: u64, peer: IpAddr) -> String {
+        let mut z = self.zone();
+        if z.online.contains(&uin) {
+            return format!("Nothing removed: UIN {uin} {OFFLINE_ONLY}");
+        }
+        let mut st = match z.store.load_player(uin) {
+            Ok(Some(st)) => st,
+            Ok(None) => return format!("UIN {uin} has not entered the game yet."),
+            Err(e) => return format!("Nothing removed: {e}"),
+        };
+        if gid == 0 || st.prop(gid).is_none() {
+            return "That item is not in the player's inventory any more.".into();
+        }
+        if gid == st.current_role_gid || gid == st.current_bag_gid {
+            return "That is the character or bag the player is using now. The player has to switch to another one in the game first.".into();
+        }
+        // Same as the game's own drop and expiry: a bag's contents go back to storage,
+        // a character's parts go with it.
+        let removed = af_game::inventory::Inventory::new(&mut st, &z.catalog).remove_tree(&[gid]);
+        if let Err(e) = z.store.save_player(&st, &[], "admin-items") {
+            return format!("Nothing removed: {e}");
+        }
+        let root = removed.iter().find(|p| p.gid == gid).map_or(0, |p| p.item_id);
+        let name = item_label(&z.catalog, root);
+        drop(z);
+        let summary = format!("removed {name} (item {root}, {} prop(s))", removed.len());
+        self.log(peer, "items", uin, &summary, &Undo::Removed(removed));
+        format!("Removed {name} from UIN {uin}.")
+    }
+
+    fn send_gift(&self, uin: u32, choice: &str, from: &str, peer: IpAddr) -> String {
+        let Some((cid, idx)) = parse_choice(choice) else { return "Pick an item from the list (commodity ID and price option).".into() };
+        let from = from.trim();
+        let from = if from.is_empty() { "Server" } else { from };
+        if from.chars().count() > 16 {
+            return "The sender name can be at most 16 characters.".into();
+        }
+        let mut z = self.zone();
+        let (name, item_ids, hours) = match z.catalog.commodity(cid) {
+            Some(c) if !c.item_ids.is_empty() => match c.period(idx) {
+                Some(h) => (c.name.clone(), c.item_ids.clone(), h),
+                None => return format!("Commodity {cid} has no price option {idx}."),
+            },
+            _ => return format!("Commodity {cid} is not in the game's catalog."),
+        };
+        let nickname = match z.store.load_player(uin) {
+            Ok(Some(st)) => st.nickname.unwrap_or_default(),
+            Ok(None) => return format!("UIN {uin} has not entered the game yet, so it can't receive gifts."),
+            Err(e) => return format!("Gift not sent: {e}"),
+        };
+        let lines = [GiftLine { commodity: cid, price_index: idx as u16, hours, item_ids: &item_ids }];
+        let gifts = match z.store.save_admin_gift(uin, &nickname, from, unix_now(), &lines) {
+            Ok(g) => g,
+            Err(e) => return format!("Gift not sent: {e}"),
+        };
+        let online = z.online.contains(&uin);
+        if online && let Err(e) = z.push_new_gifts(uin, &gifts) {
+            eprintln!("[af-server] WEB gift notice failed: {e}");
+        }
+        drop(z);
+        let ids: Vec<u64> = gifts.iter().map(|g| g.id).collect();
+        let summary = format!("gift {name} ({cid}, {}) from \"{from}\"", period_text(hours));
+        self.log(peer, "gift", uin, &summary, &Undo::Gifts(ids));
+        let seen = if online { "It shows in their gift list now" } else { "It shows in their gift list at their next login" };
+        format!("Sent {name} ({}) to UIN {uin} as a gift from \"{from}\". {seen}; they claim it there.", period_text(hours))
+    }
+
+    fn revert(&self, id: u64, peer: IpAddr) -> String {
+        let entry: LogEntry = match self.zone().store.admin_log_entry(id) {
+            Ok(Some(e)) => e,
+            Ok(None) => return format!("There is no activity entry #{id}."),
+            Err(e) => return format!("Not undone: {e}"),
+        };
+        if entry.reverted_at.is_some() {
+            return format!("Entry #{id} was already undone.");
+        }
+        let uin = entry.target_uin;
+        let done: Result<String, String> = match &entry.undo {
+            Undo::None => Err("this kind of change can't be undone".into()),
+            Undo::Status { was_active } => match self.sessions().set_account_status(uin, *was_active) {
+                Ok(true) => Ok(if *was_active { "logins turned back on".into() } else { "logins turned back off".into() }),
+                Ok(false) => Err("the account no longer exists".into()),
+                Err(e) => Err(e.to_string()),
+            },
+            Undo::Created => match self.sessions().set_account_status(uin, false) {
+                Ok(true) => Ok("the account's logins are turned off (accounts are never deleted)".into()),
+                Ok(false) => Err("the account no longer exists".into()),
+                Err(e) => Err(e.to_string()),
+            },
+            Undo::Gifts(ids) => {
+                let mut z = self.zone();
+                match z.store.any_gift_claimed(ids) {
+                    Ok(true) => Err("the player has already claimed the gift".into()),
+                    Ok(false) => match z.store.delete_unclaimed_gifts(ids) {
+                        Ok(0) => Err("the gift is already gone".into()),
+                        Ok(_) => Ok("gift taken back; an online player stops seeing it at their next login".into()),
+                        Err(e) => Err(e.to_string()),
+                    },
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            undo @ (Undo::Wallet { .. } | Undo::Added(_) | Undo::Removed(_)) => self.revert_player(uin, undo),
+        };
+        match done {
+            Ok(what) => {
+                let new = self.log(peer, "undo", uin, &format!("undid #{id} ({}): {what}", entry.summary), &Undo::None);
+                if let Err(e) = self.zone().store.mark_reverted(id, unix_now(), new) {
+                    eprintln!("[af-server] WEB activity log update failed: {e}");
+                }
+                format!("Undid #{id}: {what}.")
+            }
+            Err(why) => format!("Entry #{id} not undone: {why}."),
+        }
+    }
+
+    fn revert_player(&self, uin: u32, undo: &Undo) -> Result<String, String> {
+        let mut z = self.zone();
+        if z.online.contains(&uin) {
+            return Err(format!("UIN {uin} {OFFLINE_ONLY}"));
+        }
+        let mut st = z.store.load_player(uin).map_err(|e| e.to_string())?.ok_or("the player has no game data")?;
+        let what = match undo {
+            Undo::Wallet { before, after } => {
+                if [st.wallet.ap, st.wallet.gp, st.wallet.mp] != *after {
+                    return Err("the wallet has changed since (the player spent or earned money), so it was left alone".into());
+                }
+                st.wallet = af_game::Wallet { ap: before[0], gp: before[1], mp: before[2] };
+                format!("wallet back to AP {} GP {} MP {}", before[0], before[1], before[2])
+            }
+            Undo::Added(gids) => {
+                let left: Vec<u64> = gids.iter().copied().filter(|g| st.prop(*g).is_some()).collect();
+                if left.is_empty() {
+                    return Err("those items are no longer in the inventory".into());
+                }
+                if left.contains(&st.current_role_gid) || left.contains(&st.current_bag_gid) {
+                    return Err("the player is using that character or bag now; they have to switch to another one in the game first".into());
+                }
+                let n = af_game::inventory::Inventory::new(&mut st, &z.catalog).remove_tree(&left).len();
+                format!("{n} item(s) removed again")
+            }
+            Undo::Removed(props) => {
+                if props.iter().any(|p| st.prop(p.gid).is_some()) {
+                    return Err("an item with the same ID is in the inventory already".into());
+                }
+                st.props.extend(props.iter().cloned());
+                format!("{} item(s) put back", props.len())
+            }
+            _ => unreachable!("only player-data entries come here"),
+        };
+        z.store.save_player(&st, &[], "admin-undo").map_err(|e| e.to_string())?;
+        Ok(what)
+    }
+
+    fn player_page(&self, req: &Request, token: &str) -> Response {
+        let uin: u32 = req.query_value("uin").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let csrf = self.state().admins.get(token).map(|s| s.csrf.clone()).unwrap_or_default();
+        let hidden = format!("<input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"uin\" value=\"{uin}\"><input type=\"hidden\" name=\"back\" value=\"player\">");
+        let account = self.sessions().list_accounts("", u32::MAX).ok().and_then(|v| v.into_iter().find(|a| a.uin == uin));
+        let Some(account) = account else { return page(404, "Player", &format!("{NAV}<p>No account with UIN {uin}.</p>")) };
+        let (online, state, options, names, log) = {
+            let z = self.zone();
+            let state = z.store.load_player(uin).ok().flatten();
+            let mut options = String::new();
+            for c in z.catalog.commodities.values().filter(|c| !c.item_ids.is_empty()) {
+                for (i, h) in c.periods.iter().enumerate() {
+                    options.push_str(&format!("<option value=\"{}:{i}\">{} - {}</option>", c.id, esc(&c.name), period_text(*h)));
+                }
+            }
+            let names: HashMap<i32, String> = state
+                .iter()
+                .flat_map(|s| s.props.iter())
+                .map(|p| (p.item_id, item_label(&z.catalog, p.item_id)))
+                .collect();
+            (z.online.contains(&uin), state, options, names, z.store.admin_log(uin, 50).unwrap_or_default())
+        };
+        let mut b = String::from(NAV);
+        if let Some(m) = req.query_value("msg") {
+            b.push_str(&format!("<p class=\"note\">{}</p>", esc(m)));
+        }
+        b.push_str(&format!(
+            "<table><tr><th>UIN</th><td>{uin}</td></tr><tr><th>Login</th><td>{}</td></tr><tr><th>Character</th><td>{}</td></tr><tr><th>Logins</th><td>{}</td></tr><tr><th>In the game now</th><td>{}</td></tr></table>",
+            esc(&account.username),
+            esc(account.nickname.as_deref().unwrap_or("")),
+            esc(&account.status),
+            if online { "yes: wallet and items are locked until they leave" } else { "no" },
+        ));
+        b.push_str(&format!("<datalist id=\"commodities\">{options}</datalist>"));
+        b.push_str(&format!(
+            "<h2>Send a gift</h2><p>The player claims it in the game's gift list. Nothing is charged.</p>\
+             <form method=\"post\" action=\"/admin/gift\">{hidden}<input name=\"commodity\" list=\"commodities\" placeholder=\"type to search the Mall\" required size=\"40\"> \
+             From <input name=\"from\" value=\"Server\" maxlength=\"16\" size=\"12\"> <button>Send gift</button></form>"
+        ));
+        let Some(st) = state else {
+            b.push_str("<p>This player has not entered the game yet, so there is no wallet or inventory to show.</p>");
+            return page(200, "Player", &b);
+        };
+        let lock = if online { " disabled" } else { "" };
+        b.push_str(&format!(
+            "<h2>Wallet</h2><form method=\"post\" action=\"/admin/wallet\">{hidden}\
+             AP <input name=\"ap\" type=\"number\" min=\"0\" max=\"2147483647\" value=\"{}\" required> \
+             GP <input name=\"gp\" type=\"number\" min=\"0\" max=\"2147483647\" value=\"{}\" required> \
+             MP <input name=\"mp\" type=\"number\" min=\"0\" max=\"2147483647\" value=\"{}\" required> <button{lock}>Save wallet</button></form>",
+            st.wallet.ap, st.wallet.gp, st.wallet.mp
+        ));
+        b.push_str(&format!(
+            "<h2>Items</h2><form method=\"post\" action=\"/admin/items/add\">{hidden}<input name=\"commodity\" list=\"commodities\" placeholder=\"type to search the Mall\" required size=\"40\"> <button{lock}>Add to storage</button></form>\
+             <table><tr><th>GID</th><th>Item</th><th>Name</th><th>Where</th><th>Expires</th><th></th></tr>"
+        ));
+        let mut props: Vec<&af_game::Prop> = st.props.iter().collect();
+        props.sort_by_key(|p| (p.owner_gid != 0, p.owner_gid, p.gid));
+        for p in props {
+            let place = if p.gid == st.current_role_gid {
+                "character in use"
+            } else if p.gid == st.current_bag_gid {
+                "bag in use"
+            } else if p.owner_gid != 0 {
+                "on a character"
+            } else {
+                "storage"
+            };
+            let in_use = p.gid == st.current_role_gid || p.gid == st.current_bag_gid;
+            b.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{place}</td><td>{}</td><td>{}</td></tr>",
+                p.gid,
+                p.item_id,
+                esc(names.get(&p.item_id).map_or("", String::as_str)),
+                if p.expires_at > 0 { when(p.expires_at) } else { "never".into() },
+                if in_use {
+                    String::new()
+                } else {
+                    format!("<form method=\"post\" action=\"/admin/items/remove\">{hidden}<input type=\"hidden\" name=\"gid\" value=\"{}\"><button{lock}>Remove</button></form>", p.gid)
+                },
+            ));
+        }
+        b.push_str("</table>");
+        b.push_str("<h2>Activity for this player</h2>");
+        b.push_str(&log_table(&log, &csrf, "player", uin));
+        page(200, "Player", &b)
+    }
+
+    fn log_page(&self, req: &Request, token: &str) -> Response {
+        let csrf = self.state().admins.get(token).map(|s| s.csrf.clone()).unwrap_or_default();
+        let log = self.zone().store.admin_log(0, 300).unwrap_or_default();
+        let mut b = String::from(NAV);
+        if let Some(m) = req.query_value("msg") {
+            b.push_str(&format!("<p class=\"note\">{}</p>", esc(m)));
+        }
+        b.push_str("<p>Every change made in this panel and every account made on the registration page, newest first. <strong>Undo</strong> puts a change back if nothing has changed since; wallet and item changes need the player to be offline.</p>");
+        b.push_str(&log_table(&log, &csrf, "log", 0));
+        page(200, "Activity log", &b)
+    }
+}
+
+fn log_table(log: &[LogEntry], csrf: &str, back: &str, uin: u32) -> String {
+    if log.is_empty() {
+        return "<p>Nothing yet.</p>".into();
+    }
+    let mut b = String::from("<table><tr><th>#</th><th>When</th><th>By</th><th>Account</th><th>What</th><th></th></tr>");
+    for e in log {
+        let action = match (&e.reverted_by, e.undo.can_undo()) {
+            (Some(by), _) => format!("undone by #{by}"),
+            (None, true) => format!(
+                "<form method=\"post\" action=\"/admin/revert\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"back\" value=\"{back}\"><input type=\"hidden\" name=\"uin\" value=\"{uin}\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button>Undo</button></form>",
+                e.id
+            ),
+            (None, false) => String::new(),
+        };
+        let account = if e.target_uin == 0 { String::new() } else { format!("<a href=\"/admin/player?uin={0}\">{0}</a>", e.target_uin) };
+        b.push_str(&format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{account}</td><td>{}</td><td>{action}</td></tr>", e.id, when(e.at), esc(&e.actor), esc(&e.summary)));
+    }
+    b.push_str("</table>");
+    b
 }
 
 fn forbidden() -> Response {
@@ -791,6 +1212,110 @@ mod tests {
         let out = w.respond(&post("/admin/logout", &format!("csrf={csrf}"), Some(&tok)), loopback());
         assert_eq!(out.status, 303);
         assert!(w.respond(&Request { headers: vec![("Cookie".into(), format!("{COOKIE}={tok}"))], ..get("/admin") }, loopback()).body.contains("Admin password"));
+    }
+
+    #[test]
+    fn admin_edits_wallets_items_gifts_and_undoes_them() {
+        let (w, _d) = web("", Some("a-long-admin-password"));
+        let (tok, csrf) = sign_in(&w);
+        let ok = |path: &str, body: &str| {
+            let r = w.respond(&post(path, &format!("csrf={csrf}&back=player&{body}"), Some(&tok)), loopback());
+            assert_eq!(r.status, 303, "{path}");
+            let loc = r.headers.iter().find(|(k, _)| k == "Location").unwrap().1.clone();
+            url_decode(loc.split("msg=").nth(1).unwrap_or(""))
+        };
+        let acc = w.sessions().create_account("Ana", "first-pass").unwrap();
+        let uin = acc.uin;
+        // The player enters the game once, then leaves.
+        w.zone().open_session(uin).unwrap();
+        let start = w.zone().store.load_player(uin).unwrap().unwrap();
+
+        let page = w.respond(&Request { headers: vec![("Cookie".into(), format!("{COOKIE}={tok}"))], ..get(&format!("/admin/player?uin={uin}")) }, loopback());
+        assert_eq!(page.status, 200);
+        assert!(page.body.contains("AK47-R - 3 day(s)") && page.body.contains("Save wallet"));
+
+        // Wallet.
+        let m = ok("/admin/wallet", &format!("uin={uin}&ap=500&gp=1000&mp=7"));
+        assert!(m.contains("AP 500, GP 1000, MP 7"), "{m}");
+        assert_eq!(w.zone().store.load_player(uin).unwrap().unwrap().wallet, af_game::Wallet { ap: 500, gp: 1000, mp: 7 });
+        assert!(ok("/admin/wallet", &format!("uin={uin}&ap=-1&gp=0&mp=0")).contains("not changed"));
+
+        // Items: add, remove.
+        assert!(ok("/admin/items/add", &format!("uin={uin}&commodity=200002:1")).contains("AK47-R (7 day(s))"));
+        let st = w.zone().store.load_player(uin).unwrap().unwrap();
+        let ak = st.props.iter().find(|p| p.item_id == 100002 && !start.props.iter().any(|q| q.gid == p.gid)).unwrap().clone();
+        assert_eq!(ak.avail_hours, 168);
+        assert!(ok("/admin/items/remove", &format!("uin={uin}&gid={}", st.current_role_gid)).contains("switch to another"));
+        assert!(ok("/admin/items/remove", &format!("uin={uin}&gid={}", ak.gid)).contains("Removed AK47-R"));
+        assert!(w.zone().store.load_player(uin).unwrap().unwrap().prop(ak.gid).is_none());
+
+        // Gift: works online too.
+        w.zone().online.insert(uin);
+        assert!(ok("/admin/wallet", &format!("uin={uin}&ap=1&gp=1&mp=1")).contains("in the game now"));
+        assert!(ok("/admin/gift", &format!("uin={uin}&commodity=200001&from=GM+Team")).contains("from \"GM Team\""));
+        let gifts = w.zone().store.player_gifts(uin).unwrap();
+        assert_eq!((gifts.len(), gifts[0].payer_nickname.as_str(), gifts[0].item_ids.clone()), (1, "GM Team", vec![100001]));
+        w.zone().online.remove(&uin);
+
+        // Activity log, newest first: gift, remove, add, wallet.
+        let log = w.zone().store.admin_log(uin, 10).unwrap();
+        let actions: Vec<&str> = log.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(actions, ["gift", "items", "items", "wallet"]);
+        let logpage = w.respond(&Request { headers: vec![("Cookie".into(), format!("{COOKIE}={tok}"))], ..get("/admin/log") }, loopback());
+        assert!(logpage.body.contains("GM Team") && logpage.body.contains("Undo"));
+
+        // Undo each, newest first.
+        for e in &log {
+            let m = ok("/admin/revert", &format!("uin={uin}&id={}", e.id));
+            assert!(m.starts_with(&format!("Undid #{}", e.id)), "{m}");
+        }
+        let end = w.zone().store.load_player(uin).unwrap().unwrap();
+        assert_eq!(end.wallet, start.wallet);
+        assert!(end.prop(ak.gid).is_none(), "the added item is gone again");
+        assert!(w.zone().store.player_gifts(uin).unwrap().is_empty());
+        assert!(ok("/admin/revert", &format!("uin={uin}&id={}", log[0].id)).contains("already undone"));
+        // Each undo is itself logged and can't be undone.
+        assert_eq!(w.zone().store.admin_log(uin, 20).unwrap().iter().filter(|e| e.action == "undo").count(), 4);
+    }
+
+    #[test]
+    fn undo_refuses_when_things_changed_since() {
+        let (w, _d) = web("", Some("a-long-admin-password"));
+        let (tok, csrf) = sign_in(&w);
+        let send = |path: &str, body: &str| {
+            let r = w.respond(&post(path, &format!("csrf={csrf}&{body}"), Some(&tok)), loopback());
+            url_decode(r.headers.iter().find(|(k, _)| k == "Location").unwrap().1.split("msg=").nth(1).unwrap_or(""))
+        };
+        let uin = w.sessions().create_account("Bob", "first-pass").unwrap().uin;
+        w.zone().open_session(uin).unwrap();
+        send("/admin/wallet", &format!("uin={uin}&ap=10&gp=10&mp=10"));
+        // The player then spends money in the game.
+        let mut st = w.zone().store.load_player(uin).unwrap().unwrap();
+        st.wallet.gp = 4;
+        w.zone().store.save_player(&st, &[], "test").unwrap();
+        let id = w.zone().store.admin_log(uin, 1).unwrap()[0].id;
+        assert!(send("/admin/revert", &format!("id={id}")).contains("wallet has changed since"));
+
+        // A claimed gift can't be taken back.
+        send("/admin/gift", &format!("uin={uin}&commodity=200001"));
+        let gift = w.zone().store.player_gifts(uin).unwrap()[0].id;
+        let st = w.zone().store.load_player(uin).unwrap().unwrap();
+        assert!(w.zone().store.claim_gift(&st, gift).unwrap());
+        let id = w.zone().store.admin_log(uin, 1).unwrap()[0].id;
+        assert!(send("/admin/revert", &format!("id={id}")).contains("already claimed"));
+
+        // A new password can't be undone.
+        send("/admin/accounts/password", &format!("uin={uin}&password=second-pass"));
+        let e = &w.zone().store.admin_log(uin, 1).unwrap()[0];
+        assert!(!e.undo.can_undo());
+
+        // Registrations are logged, and undoing one turns the account's logins off.
+        let reg = w.respond(&post("/register", "username=Cyd&password=cy-password&confirm_password=cy-password", None), loopback());
+        assert_eq!(reg.status, 200);
+        let cy = w.sessions().list_accounts("cyd", 1).unwrap()[0].uin;
+        let id = w.zone().store.admin_log(cy, 1).unwrap()[0].id;
+        assert!(send("/admin/revert", &format!("id={id}")).contains("logins are turned off"));
+        assert_eq!(w.sessions().account_active(cy).unwrap(), Some(false));
     }
 
     #[test]

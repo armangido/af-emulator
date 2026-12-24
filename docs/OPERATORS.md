@@ -71,7 +71,31 @@ With `auto_register` off, accounts come from one of three places. The player cho
 
 **The registration page.** `af-server serve` runs a small web site on `[web] port` (8080 by default). Players create their own account at `/register`: a login name (3-24 letters, digits, `.`, `_` or `-`) and a password (8-72 characters). One address can create `registrations_per_ip_per_hour` accounts per hour (3 by default).
 
-**The admin panel.** `/admin` shows the server's state (version, uptime, accounts, who is online, rooms) and every account, with search. From there you can create an account, set a new password, and turn an account's logins off or on. A player who is in the game when you turn their logins off stays connected until they leave. The panel stays off until you set a password of at least 10 characters:
+**The admin panel.** `/admin` shows the server's state (version, uptime, accounts, who is online, rooms) and every account, with search. From there you can create an account, set a new password, and turn an account's logins off or on. A player who is in the game when you turn their logins off stays connected until they leave.
+
+Each account's **Wallet, items, gifts** link opens its player page:
+
+- **Wallet:** set AP, GP and MP.
+- **Items:** add anything sold in the Mall (pick the item and how long it lasts) to the player's storage, or remove an item. Removing works like the game's own drop: a bag's contents go back to storage, and a character's parts go with it. The character or bag the player is using can't be removed.
+- **Gifts:** send anything from the Mall as a gift, from a name you choose ("Server" by default). Nothing is charged; the player claims it in the game's gift list. This works even with `enable_gifts` off, which only controls players buying gifts for each other.
+
+Wallets and items can only be changed while the player is offline, because the game saves the player's own copy when they leave and would overwrite the change. Gifts work while they are online too.
+
+**The activity log** (`/admin/log`, and each player page) lists every change made in the panel and every account made on the registration page, newest first, with the address it came from. **Undo** puts a change back:
+
+| Change | Undo |
+|---|---|
+| Wallet | Back to the old amounts, if the player hasn't spent or earned since |
+| Items added | Removes them again, if they are still there and not the character or bag in use |
+| Item removed | Puts it back, with the same item ID and expiry |
+| Gift | Takes it back, if the player hasn't claimed it yet |
+| Logins off or on | Back to how it was |
+| Account created or registered | Turns its logins off (accounts are never deleted) |
+| New password | Can't be undone |
+
+Wallet and item undos need the player to be offline too. Each undo is logged itself.
+
+The panel stays off until you set a password of at least 10 characters:
 
 ```toml
 [web]
@@ -215,8 +239,8 @@ Back up the database before updating.
 
 ## What works today, and what doesn't yet
 
-Works: login, character names, inventory (equip, take off, drop, repair, extend), the Mall, channels, rooms, starting matches on a dedicated server with join tickets, clans, friends, the registration page and the admin panel.
+Works: login, character names, inventory (equip, take off, drop, repair, extend), the Mall, channels, rooms, starting matches on a dedicated server with join tickets, clans, friends, chat, mail, the registration page and the admin panel (accounts, wallets, items, gifts, activity log with undo). Players buying gifts for each other is off by default (`enable_gifts`).
 
-The admin panel does not edit wallets or items, kick players who are online, or change settings: settings live in `server.toml` and take effect after a restart.
+The admin panel does not kick players who are online or change settings: settings live in `server.toml` and take effect after a restart.
 
 Not yet in the builds: chat, mail and gifts, match results and experience, player records, achievements, missions, clan groups and the clan warehouse, and the other systems listed in [rust/README.md](../rust/README.md). The game sends those requests; the server logs them and does not answer, so the matching screens stay empty or wait.
