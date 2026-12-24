@@ -18,7 +18,7 @@ use af_proto::{Message, TdrStruct};
 use af_tdr::frame::{AppFrame, ClientFrame};
 
 use crate::lobby::Client;
-use crate::tickets::{Entry, MatchTickets};
+use crate::tickets::{self, Entry, MatchTickets};
 use crate::{Result, ZoneError, ZoneService};
 
 /// Commands handled here.
@@ -270,8 +270,9 @@ impl ZoneService {
                 return None;
             }
         };
-        // One Linux server runs one match, and a new match removes the tickets of the old one.
-        if self.rooms.rooms.values().any(|r| r.id != id && r.playing && r.members.iter().any(|m| m.state == player::STATE_IN_MATCH)) {
+        // A single Linux server runs one match, and a new match removes the tickets of the old one. With a lobby manager every
+        // match has its own port.
+        if self.rooms.rooms.values().any(|r| r.id != id && r.playing && r.tickets.as_ref().is_some_and(|t| t.port.is_none()) && r.members.iter().any(|m| m.state == player::STATE_IN_MATCH)) {
             eprintln!("[af-server] room {id}: the dedicated server is used by another room");
             return None;
         }
@@ -299,11 +300,12 @@ impl ZoneService {
             });
         }
         let mut tickets = if new_match { MatchTickets::default() } else { room.tickets.clone().unwrap_or_default() };
-        if let Err(e) = tickets.send(&host, port, &secret, &players) {
+        let start = tickets::Room { mode: room.settings.mode_id, map: room.settings.map_id, flags: room.settings.flags, max: room.fighter_capacity };
+        if let Err(e) = tickets.send(&host, port, &secret, &players, new_match.then_some(&start)) {
             eprintln!("[af-server] room {id}: join tickets refused by {host}:{port}: {e}");
             return None;
         }
-        let out = uins.iter().map(|&u| (u, GameServerInfo { ds_key: tickets.key(u), ..ds.clone() })).collect();
+        let out = uins.iter().map(|&u| (u, GameServerInfo { ds_key: tickets.key(u), port: tickets.port.unwrap_or(ds.port), ..ds.clone() })).collect();
         room.tickets = Some(tickets);
         Some(out)
     }
@@ -466,7 +468,7 @@ impl ZoneService {
                 eprintln!(
                     "[af-server] A113 uin={uin} room={id} -> A11A {}:{} ({} players)",
                     if ds.use_domain { ds.domain.clone() } else { Ipv4Addr::from(ds.ip.to_le_bytes()).to_string() },
-                    ds.port,
+                    infos.first().map_or(ds.port, |(_, i)| i.port),
                     room.members.len()
                 );
                 let mut out = vec![ResStartMatch(err::ZONE_SUCC).frame()?];
@@ -746,12 +748,35 @@ mod tests {
         let again = send(&mut z, &mut b, cmd::REQ_JOINMATCH, &ReqJoinMatch(0));
         assert_eq!(ResJoinMatch::from_bytes(&again[0].body).unwrap().ds.ds_key, key(&other[0]));
         let texts = server.join().unwrap();
-        assert_eq!(texts[0].lines().count(), 3);
+        assert_eq!(texts[0].lines().count(), 4);
+        assert_eq!(texts[0].lines().nth(1), Some("room mode=2 map=22 flags=0 max=8"));
+        assert_eq!(texts[1].lines().count(), 2);
         assert_eq!(texts[0].lines().next(), texts[1].lines().next());
 
         // The server does not answer any more: nobody is sent.
         let out = send(&mut z, &mut a, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
         assert_eq!(ResStartMatch::from_bytes(&out[0].body).unwrap().0, room_err::CANNOT_FIND_DSAGENT);
+    }
+
+    /// With a lobby manager two rooms play at the same time, each on the port the manager names.
+    #[test]
+    fn a_lobby_manager_gives_every_room_a_port() {
+        let (port, server) = crate::tickets::tests::fake_lobbies("the-right-secret-1", &[Some(7801), Some(7802), Some(7801)]);
+        let mut z = svc(&format!("[dedicated_server]\nenabled = true\nhost = \"127.0.0.1\"\nport = 7790\nsecret = \"the-right-secret-1\"\nlobby_port = {port}\n"));
+        let (mut a, mut b, mut c) = (player(&mut z, 10001, "Ana"), player(&mut z, 10002, "Ben"), player(&mut z, 10003, "Cy"));
+        let id = create(&mut z, &mut a);
+        create(&mut z, &mut b);
+        for (who, want) in [(&mut a, 7801), (&mut b, 7802)] {
+            let out = send(&mut z, who, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+            assert_eq!(cmds(&out), [cmd::RES_STARTMATCH, cmd::NTF_STARTMATCH]);
+            assert_eq!(NtfStartMatch::from_bytes(&out[1].body).unwrap().ds.port, want);
+        }
+        send(&mut z, &mut c, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, ..Default::default() });
+        let late = send(&mut z, &mut c, cmd::REQ_JOINMATCH, &ReqJoinMatch(0));
+        assert_eq!(ResJoinMatch::from_bytes(&late[0].body).unwrap().ds.port, 7801);
+        let texts = server.join().unwrap();
+        assert!(!texts[2].contains("room "));
+        assert_eq!(texts[0].lines().next(), texts[2].lines().next());
     }
 
     #[test]

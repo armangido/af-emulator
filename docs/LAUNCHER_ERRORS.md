@@ -53,7 +53,7 @@ If you see that pattern, do **not** debug the server's AP cmd 3/cmd 4 logic yet.
 3. From the repository root, regenerate a matching local pair and install the public key into that client's `TCLS\config` directory:
 
 ~~~powershell
-.\.venv\Scripts\python.exe .\tools\setup\generate_local_rsa_keypair.py --client-config-dir "<game-root>\TCLS\config" --force
+python .\tools\setup\generate_local_rsa_keypair.py --client-config-dir "<game-root>\TCLS\config" --force
 ~~~
 
 > `--force` intentionally creates a **new pair**, replacing the repository's local `server\PRIVATE.PEM` and generated public key together. Do not use it if you are trying to preserve an existing pair.
@@ -100,7 +100,7 @@ tools/patches/diagnose_tcls_apclient.py
 Run it from the repository root:
 
 ~~~powershell
-.\.venv\Scripts\python.exe .\tools\patches\diagnose_tcls_apclient.py --client-root "<game-root>"
+python .\tools\patches\diagnose_tcls_apclient.py --client-root "<game-root>"
 ~~~
 
 It checks, without modifying any client file:
@@ -141,7 +141,7 @@ These edits are inside `CAPAccount::LoadPublicKey`. The second edit changes the 
 The repository now includes a hash/signature-aware patcher:
 
 ~~~powershell
-.\.venv\Scripts\python.exe .\tools\patches\patch_tcls_apclient_raw_pem.py "<game-root>\TCLS\Tenio\TCLS.dll"
+python .\tools\patches\patch_tcls_apclient_raw_pem.py "<game-root>\TCLS\Tenio\TCLS.dll"
 ~~~
 
 Without `--apply`, it only checks the DLL.
@@ -149,7 +149,7 @@ Without `--apply`, it only checks the DLL.
 To apply the verified compatibility patch, fully close `client.exe` / TCLS and run:
 
 ~~~powershell
-.\.venv\Scripts\python.exe .\tools\patches\patch_tcls_apclient_raw_pem.py "<game-root>\TCLS\Tenio\TCLS.dll" --apply
+python .\tools\patches\patch_tcls_apclient_raw_pem.py "<game-root>\TCLS\Tenio\TCLS.dll" --apply
 ~~~
 
 The helper:
@@ -242,7 +242,7 @@ Check:
 Regenerate the matching pair with:
 
 ~~~powershell
-.\.venv\Scripts\python.exe .\tools\setup\generate_local_rsa_keypair.py --client-config-dir "<game-root>\TCLS\config"
+python .\tools\setup\generate_local_rsa_keypair.py --client-config-dir "<game-root>\TCLS\config"
 ~~~
 
 ### RSA decrypt / verify failure
@@ -488,7 +488,7 @@ The validated PH TGame build can receive a bad/pre-1900 datetime value and crash
 Run:
 
 ~~~powershell
-.\.venv\Scripts\python.exe .\tools\patches\patch_tgame_datetime.py
+python .\tools\patches\patch_tgame_datetime.py
 ~~~
 
 Validated site:
