@@ -125,7 +125,7 @@ impl ZoneService {
     }
 
     /// The profile publish after FF05 (or after A147 for a new character).
-    fn profile_frames(&self, c: &Client) -> Result<Vec<AppFrame>> {
+    fn profile_frames(&mut self, c: &Client) -> Result<Vec<AppFrame>> {
         let s = c.session.as_ref().expect("session opened before the profile publish");
         let mut out = vec![self.player_info_frame(s, false)?];
         let login_frames = self.login_frames(s)?;
@@ -135,7 +135,9 @@ impl ZoneService {
         out.push(self.player_info_frame(s, true)?);
         out.extend(rest);
         out.extend(self.sns_frames(s.state.uin)?);
+        out.extend(self.mail_frames(s.state.uin)?);
         out.push(login::NtfZoneHints(0).frame()?);
+        self.mail_ready.insert(s.state.uin);
         Ok(out)
     }
 
@@ -252,6 +254,7 @@ impl ZoneService {
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             other if crate::chat::CHAT_HANDLED.contains(&other) => self.handle_chat(c, req),
+            other if crate::mail::MAIL_HANDLED.contains(&other) => self.handle_mail(c, req),
             _ => {
                 self.ensure_session(c)?;
                 let s = c.session.as_mut().expect("session");

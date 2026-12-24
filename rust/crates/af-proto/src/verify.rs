@@ -2,6 +2,7 @@
 
 use crate::chat::{CHAT_MACROS, CHAT_SELECTORS, CHAT_SPECS, CHAT_UNIONS, CHAT_VALUE_MACROS};
 use crate::ids::MACROS;
+use crate::mail::{MAIL_ENUM_MACROS, MAIL_MACROS, MAIL_SPECS};
 use crate::messages::ALL_SPECS;
 use crate::{FieldSpec, Spec};
 use af_tdr::metalib::{FieldMeta, Metalib};
@@ -28,6 +29,7 @@ const ZONE_SPECS: &[&[Spec]] = &[
     crate::clan::CLAN2_SPECS,
     crate::friend::FRIEND_SPECS,
     crate::match_results::MATCH_RESULTS_SPECS,
+    MAIL_SPECS,
 ];
 
 const ZONE_MACROS: &[&[(&str, i32)]] = &[
@@ -41,6 +43,8 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
     crate::friend::FRIEND_MACROS,
     crate::friend::FRIEND_ENUM_MACROS,
     crate::match_results::MATCH_RESULTS_MACROS,
+    MAIL_MACROS,
+    MAIL_ENUM_MACROS,
 ];
 
 /// Zone protocol (`proto_c2zn.tdr`).

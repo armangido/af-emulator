@@ -346,6 +346,7 @@ impl ZoneService {
 
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
+        self.mail_ready.remove(&uin);
         if self.online.remove(&uin)
             && let Err(e) = self.announce_presence(uin, af_proto::friend::EFST_LOGOUT)
         {

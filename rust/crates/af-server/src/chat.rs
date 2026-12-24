@@ -239,7 +239,10 @@ mod tests {
     use af_store::{Clan, Store};
 
     fn service() -> ZoneService {
-        let cfg = af_config::ServerToml::parse("[game]\nverify_protocol = 'off'").unwrap();
+        let cfg = af_config::ServerToml::parse(
+            "[game]\nverify_protocol = 'off'\n[dedicated_server]\nenabled = true\nhost = \"127.0.0.1\"\nport = 7790\nkey = \"000102030405060708090a0b0c0d0e0f\"\n",
+        )
+        .unwrap();
         let catalog =
             af_catalog::Catalog::from_plaintext(crate::tests::ITEMS, crate::tests::COMMS).unwrap();
         ZoneService::new(cfg, catalog, Store::in_memory().unwrap())
@@ -387,7 +390,8 @@ mod tests {
         );
         zone.rooms.take_outbox(a.uin);
 
-        send_room(&mut zone, &mut a, cmd::REQ_SETINMATCH, ReqSetInMatch(1));
+        // A match counts as running only after the owner starts it (see match_results).
+        send_room(&mut zone, &mut a, cmd::REQ_STARTMATCH, ReqSetInMatch(0));
         zone.rooms.take_outbox(b.uin);
         let mut req = broadcast(BRD_ROOM);
         req.tactic_id = 34;
