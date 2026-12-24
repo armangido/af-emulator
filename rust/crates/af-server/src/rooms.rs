@@ -4,9 +4,11 @@
 //! metalib does not say, and is therefore inferred, is marked as such below:
 //! * the order A10B then A105 after a create (the Python server found it live; A106 alone was
 //!   ignored by the creator);
-//! * seat layout: fighter seats `0..FighterCapacity`, the first half is camp 1 and the second
-//!   half camp 0 (Python live notes: the creator in seat 0 is camp 1), observers after them;
+//! * first-free ordering inside each camp, observer placement and rounding odd capacities
+//!   towards camp 1. The two banks of 16 are from PH's CheckCampPlayerCount.
 //! * `ZN2C_NtfSetReady.ReadyState` carries the `EPlayerState_*` value.
+
+pub(crate) mod room_extras;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -15,6 +17,7 @@ use af_proto::ids::err;
 use af_proto::login::wire_ip;
 use af_proto::match_results::ZN2C_NtfSyncMatchRoomState;
 use af_proto::room::{cmd, player, room_err, *};
+use af_proto::room_extras::ZN2C_ResSetMatchSettings;
 use af_proto::{Message, TdrStruct};
 use af_tdr::frame::{AppFrame, ClientFrame};
 
@@ -67,7 +70,7 @@ pub struct Room {
 
 impl Room {
     fn fighters(&self) -> u8 {
-        self.members.iter().filter(|m| m.seat >= 0 && (m.seat as u8) < self.fighter_capacity).count() as u8
+        self.members.iter().filter(|m| self.is_fighter(m.seat)).count() as u8
     }
 
     fn observers(&self) -> u8 {
@@ -101,20 +104,31 @@ impl Room {
         range.into_iter().find(|&s| self.seat_free(s))
     }
 
-    /// Seat for a newcomer: a fighter seat, else an observer seat.
-    fn free_seat(&self) -> Option<i16> {
-        let f = i16::from(self.fighter_capacity);
-        self.free_in(0..f).or_else(|| self.free_in(f..f + i16::from(self.observer_capacity)))
-    }
-
-    /// Fighter seats of a camp (inferred: camp 1 is the first half).
+    // GfxMovie_MultiPlayerRoom.CheckCampPlayerCount and TGame.exe 0x152b690:
+    // each 16-seat bank begins with half the fighters. TGOnlineMultiGameRoom.
+    // TGOnlineDelegateHandler_NotifyStartMatch passes Team=1 for seats 0..15, else 0.
     fn camp_seats(&self, camp: u8) -> std::ops::Range<i16> {
         let f = i16::from(self.fighter_capacity);
-        let half = f / 2;
-        if half == 0 {
-            return 0..f;
+        if camp == 1 { 0..(f + 1) / 2 } else { 16..16 + f / 2 }
+    }
+
+    fn is_fighter(&self, seat: i16) -> bool {
+        self.camp_seats(1).contains(&seat) || self.camp_seats(0).contains(&seat)
+    }
+
+    fn free_fighter(&self) -> Option<i16> {
+        self.free_in(self.camp_seats(1)).or_else(|| self.free_in(self.camp_seats(0)))
+    }
+
+    fn free_observer(&self) -> Option<i16> {
+        if self.observers() >= self.observer_capacity {
+            return None;
         }
-        if camp == 1 { 0..half } else { half..f }
+        self.free_in(self.camp_seats(1).end..16).or_else(|| self.free_in(self.camp_seats(0).end..32))
+    }
+
+    fn free_seat(&self) -> Option<i16> {
+        self.free_fighter().or_else(|| self.free_observer())
     }
 
     fn player_info(&self, m: &Member) -> MatchRoomPlayerInfo {
@@ -151,7 +165,7 @@ impl Room {
             qq_talk_room_id: 0,
             name: self.name.clone(),
             owner_name: self.member(self.owner).map(|m| m.nickname.clone()).unwrap_or_default(),
-            settings: self.settings.clone(),
+            settings: self.list_settings(),
             fighter_capacity: self.fighter_capacity,
             observer_capacity: self.observer_capacity,
             fighter_count: self.fighters(),
@@ -236,6 +250,24 @@ impl Rooms {
         self.rooms.entry(id).or_insert(room)
     }
 
+    // GfxMovie_MultiPlayerRoom.OnOwnerChanged and TGame.exe 0x1533870
+    // refresh both seats. Only the new owner installs CurPassword.
+    fn change_owner(&mut self, id: u64, old_seat: i16, next: u32, caller: Option<u32>) -> Result<AppFrame> {
+        let room = self.rooms.get_mut(&id).expect("indexed room");
+        let new_seat = room.member(next).expect("new owner in room").seat;
+        let mut notice = NtfChangeMatchRoomOwner { old_seat, new_seat, password: String::new() };
+        let public = notice.frame()?;
+        notice.password.clone_from(&room.password);
+        let private = notice.frame()?;
+        room.owner = next;
+        let others: Vec<_> = room.members.iter().map(|m| m.uin).filter(|&u| Some(u) != caller && u != next).collect();
+        self.push(next, private);
+        for u in others {
+            self.push(u, public.clone());
+        }
+        Ok(public)
+    }
+
     /// Remove `uin` from its room. Tells the others (A109, and A10C if the owner left) and
     /// drops an empty room. Returns the room id it left.
     fn leave(&mut self, uin: u32, reason: u16) -> Result<Option<u64>> {
@@ -247,19 +279,16 @@ impl Rooms {
             self.rooms.remove(&id);
             return Ok(Some(id));
         }
-        let mut frames = vec![NtfLeaveMatchRoom { seat_index: gone.seat, reason }.frame()?];
-        if room.owner == uin {
-            let next = room.members[0].clone();
-            room.owner = next.uin;
-            frames.push(NtfChangeMatchRoomOwner { old_seat: gone.seat, new_seat: next.seat, password: room.password.clone() }.frame()?);
+        let leave = NtfLeaveMatchRoom { seat_index: gone.seat, reason }.frame()?;
+        let successor = (room.owner == uin).then(|| room.members[0].uin);
+        // A122 bit 0 selects the room state (TGame.exe 0x15346d0).
+        let waiting = room.waiting_if_empty_match();
+        self.notify(id, None, &leave);
+        if let Some(next) = successor {
+            self.change_owner(id, gone.seat, next, None)?;
         }
-        // Inferred for a zone disconnect or room leave. A122's bit 0 selects the room state
-        // (TGame.exe 0x15346d0, GfxMovie_MultiPlayerRoom.OnNotifyMatchRoomState).
-        if room.waiting_if_empty_match() {
-            frames.push(ZN2C_NtfSyncMatchRoomState { room_flags: 0 }.frame()?);
-        }
-        for f in frames {
-            self.notify(id, None, &f);
+        if waiting {
+            self.notify(id, None, &ZN2C_NtfSyncMatchRoomState { room_flags: 0 }.frame()?);
         }
         Ok(Some(id))
     }
@@ -314,7 +343,7 @@ impl ZoneService {
                     return None;
                 }
             };
-            let observer = m.seat >= i16::from(room.fighter_capacity);
+            let observer = !room.is_fighter(m.seat);
             players.push(Entry {
                 uin: m.uin,
                 name: m.nickname.clone(),
@@ -461,15 +490,21 @@ impl ZoneService {
             }
             cmd::REQ_SETMATCHSETTINGS => {
                 let r: ReqSetMatchSettings = decode(body)?;
-                let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(Vec::new()) };
+                // GfxMovie_MultiPlayerRoom.RequestRoomSettingsChange is host-only.
+                // A330 restores the authoritative settings on failure (TGame.exe
+                // 0x1536310, OnResSetMatchSettings). A11F drives OnRoomSettingsReturn.
+                let Some(&id) = self.rooms.by_uin.get(&uin) else {
+                    return Ok(vec![ZN2C_ResSetMatchSettings { result: room_err::BADROOMID, ..Default::default() }.frame()?]);
+                };
                 let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
                 if room.owner != uin {
-                    return Ok(Vec::new());
+                    return Ok(vec![ZN2C_ResSetMatchSettings { result: err::ZONE_FAIL, match_settings: room.settings.clone() }.frame()?]);
                 }
-                room.settings = r.0.clone();
-                let ntf = NtfSetMatchSettings(r.0).frame()?;
+                let response = ZN2C_ResSetMatchSettings { result: err::ZONE_SUCC, match_settings: r.0.clone() }.frame()?;
+                let ntf = NtfSetMatchSettings(r.0.clone()).frame()?;
+                room.settings = r.0;
                 self.rooms.notify(id, Some(uin), &ntf);
-                Ok(vec![ntf])
+                Ok(vec![response, ntf])
             }
             cmd::REQ_STARTMATCH => {
                 let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(vec![ResStartMatch(room_err::BADROOMID).frame()?]) };
@@ -595,29 +630,29 @@ mod tests {
     use super::*;
     use af_tdr::frame::ClientFrame;
 
-    fn svc(ds: &str) -> ZoneService {
+    pub(super) fn svc(ds: &str) -> ZoneService {
         let cfg = af_config::ServerToml::parse(&format!("[game]\nverify_protocol = \"off\"\n[server]\nhost = \"10.0.0.2\"\n{ds}")).unwrap();
         let catalog = af_catalog::Catalog::from_plaintext(crate::tests::ITEMS, crate::tests::COMMS).unwrap();
         ZoneService::new(cfg, catalog, af_store::Store::in_memory().unwrap())
     }
 
-    fn player(z: &mut ZoneService, uin: u32, nick: &str) -> Client {
+    pub(super) fn player(z: &mut ZoneService, uin: u32, nick: &str) -> Client {
         let mut c = Client::new(uin);
         z.ensure_session(&mut c).unwrap();
         c.session.as_mut().unwrap().state.nickname = Some(nick.into());
         c
     }
 
-    fn send<M: TdrStruct>(z: &mut ZoneService, c: &mut Client, cmd: u16, m: &M) -> Vec<AppFrame> {
+    pub(super) fn send<M: TdrStruct>(z: &mut ZoneService, c: &mut Client, cmd: u16, m: &M) -> Vec<AppFrame> {
         let req = ClientFrame { seq: 1, frame: AppFrame::zone(cmd, m.to_bytes().unwrap()) };
         z.handle_client(c, &req).unwrap()
     }
 
-    fn cmds(f: &[AppFrame]) -> Vec<u16> {
+    pub(super) fn cmds(f: &[AppFrame]) -> Vec<u16> {
         f.iter().map(|f| f.cmd).collect()
     }
 
-    fn create(z: &mut ZoneService, c: &mut Client) -> u64 {
+    pub(super) fn create(z: &mut ZoneService, c: &mut Client) -> u64 {
         let req = ReqCreateMatchRoom {
             name: "room".into(),
             settings: MatchSettings { mode_id: 2, map_id: 22, ..Default::default() },
@@ -849,6 +884,6 @@ mod tests {
         let out = send(&mut z, &mut a, cmd::REQ_CHANGEMATCHROOMCAMP, &ReqChangeMatchRoomCamp(0));
         assert_eq!(cmds(&out), [cmd::RES_CHANGEMATCHROOMCAMP, cmd::NTF_CHANGEMATCHROOMCAMP]);
         let n = NtfChangeMatchRoomCamp::from_bytes(&out[1].body).unwrap();
-        assert_eq!((n.old_seat, n.new_seat), (0, 4));
+        assert_eq!((n.old_seat, n.new_seat), (0, 16));
     }
 }

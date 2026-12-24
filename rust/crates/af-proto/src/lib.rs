@@ -13,6 +13,7 @@ pub mod login;
 pub mod match_results;
 pub mod messages;
 pub mod room;
+pub mod room_extras;
 pub mod verify;
 
 pub use login::*;
