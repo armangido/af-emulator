@@ -13,8 +13,6 @@ The server reads its message layouts from the game's own files and is set up wit
 > [!NOTE]
 > The older Python server is kept unchanged on the [`legacy/python-final`](https://github.com/armangido/af-emulator/tree/legacy/python-final) branch (and the earlier snapshot on [`legacy/python`](https://github.com/armangido/af-emulator/tree/legacy/python)). It is no longer developed.
 
-**In-game English translations:** [Install and restore translation corrections](translations/README.md). Report bad or untranslated text using the [translation issue form](https://github.com/armangido/af-emulator/issues/new?template=translation-report.yml).
-
 > [!WARNING]
 > **Anti-scam notice — this emulator is free**
 >
@@ -50,6 +48,8 @@ The server reads its message layouts from the game's own files and is set up wit
 # Setup
 
 You need: your own Assault Fire PH v1.0.0.24 folder, Rust, and Python 3.10 or newer for the client helper tools in `tools/` (key pair, TCLS check and patch, TGame date patch, hosts file). The server itself is only Rust.
+
+**Ready-made builds:** every change to `main` publishes a build on the [Releases page](https://github.com/armangido/af-emulator/releases): `af-server-windows-x86_64.zip` and `af-server-linux-x86_64.tar.gz`. Each holds `af-server`, `server.example.toml`, this README and the `tools/` folder. With a build you can skip installing Rust and step 2; run the commands below from the unpacked folder and use `af-server.exe` (or `./af-server`) where they say `rust\target\release\af-server.exe`, and `server.example.toml` where they say `rust\server.example.toml`.
 
 ## 1. Install Rust and Python
 
@@ -247,9 +247,8 @@ A single dedicated server plays the map it was started with and ignores the room
 | `rust/` | The server (Cargo workspace). Build, test and design notes: [rust/README.md](rust/README.md). |
 | `tools/setup/` | Key pair and hosts-file helpers (step 4 and 6). |
 | `tools/patches/` | Client checks and compatibility patches (step 5). |
-| `translations/` | The in-game English translation corrections. |
 | `docs/` | Launcher error notes and launch requirements. |
-| `tests/` | Tests for the Python client tools in `tools/` and `translations/`. |
+| `tests/` | Tests for the Python client tools in `tools/`. |
 
 Run the checks before a pull request:
 
