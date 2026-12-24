@@ -9,6 +9,7 @@ pub mod clans;
 pub mod friends;
 pub mod lobby;
 mod match_results;
+mod records;
 pub mod net;
 pub mod rooms;
 pub mod tickets;

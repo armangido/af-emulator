@@ -12,7 +12,7 @@ query and TGame's zone list) and ZONE (65006). A client logs in, creates its cha
 first time, gets its profile, inventory and wallet, and then reaches the inventory and shop
 handlers. A TGame restart within the session lifetime reconnects without logging in again.
 Accounts and sessions use the Python server's tables, so the two servers can share a database.
-Rooms, matches, friends and clans are not ported yet; their commands are logged and ignored.
+The sections below describe support for rooms, matches, records, friends and clans.
 
 ## Source of truth
 
@@ -174,10 +174,24 @@ return to the waiting room (A122). A failed load updates the seat with A119. The
 infers the notification order and releases the room's join tickets after its last
 active seat leaves. `match_results.rs` cites the client functions for each message.
 
-Normal settlement needs the stock Linux server's result feed. `TGGame.EndGame` calls
-`TGOnlineDS.SendGameOverReport`, and the client scoreboard receives A11B. The Linux
-report connection and reward formulas are unverified. Scoreboard settlement, player
-statistics, and XP and GP changes are pending.
+For regular multiplayer, `TGGame.EndGame` calls `TGOnlineDS.SendGameOverReport`.
+A11B travels from the zone to the scoreboard. The dedicated-server report transport
+and reward formulas remain unverified. The zone does not accept client scoreboards,
+emit A11B, accumulate multiplayer stats or award XP or GP.
+
+## Player records and training
+
+The 15 queries in A123–A12C and A14D–A160 read generated PH record snapshots from
+`rs_player_records`. Missing records have zero counters. The viewer can query other
+players for PVP, PVE, PVM, CTM, TTM, BIO, BIO2 and MDM. Personal match data (PL)
+follows the profile visibility check for friends and teammates. The zone infers
+self-only access for CL, daily, PVE times, PPZ, PZ2 and SV3, and prefers the UIN
+over a stale name. Daily rollover and privacy-setting changes remain pending.
+
+Training completion (A369) saves a mode once in `rs_local_match` and returns A36A
+with zero GP. The zone infers that A368 should restore completed modes on profile
+publish. A005 uses stored XP and the thresholds in `DefaultRankData.ini` when
+available. The minimum rank is 1. See `af-server/src/records.rs` for client traces.
 
 ## Clans
 

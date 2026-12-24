@@ -8,10 +8,12 @@
 //! departures including the caller, and send A122 after the last active seat changes. A118
 //! precedes the caller's notifications. Repeated exits have no additional side effects.
 //!
-//! `TGGame.EndGame` calls `TGOnlineDS.SendGameOverReport`. The client receives A11B in
-//! `TGOnlineScoreBoard` (TGame.exe 0x155cb00), separately from exit and loading. The Linux
-//! server's report delivery and the zone reward formulas are untraced. Settlement and any
-//! guess about how to build A11B or credit rewards are omitted.
+//! TGGame.EndGame calls TGOnlineDS.SendGameOverReport. In TGame.exe 0x15052f0 the DS
+//! writes a leading word of 1 (0x1505324) and hands the packet to its transport (0x1507420).
+//! TGOnlineScoreBoard receives ZN2C_NtfEndMatch at 0x155cb00 -> 0x155ad80.
+//! TGScoreBoardController.GetHeadData and GfxMovie_Scoreboard.ShowOwnerPlayer consume
+//! earned XP and GP. Neither an inbound zone report nor an award formula is defined by
+//! proto_c2zn.tdr. A117/A11C cannot establish a result. Neither credits a player.
 
 use af_proto::ids::err;
 use af_proto::match_results::{C2ZN_ReqQuitMatch, ZN2C_NtfQuitMatch, ZN2C_NtfSyncMatchRoomState};

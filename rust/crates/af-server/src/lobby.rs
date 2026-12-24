@@ -116,7 +116,8 @@ impl ZoneService {
             month_point: w.mp.min(i32::MAX as u32) as i32,
             experience: s.state.experience,
             cur_role_gid: if with_role && s.state.current_role_gid != 0 { s.ids.to_wire(s.state.current_role_gid) } else { 0 },
-            level: 1,
+            // Inferred A005 Level mapping from TGPlayerScoreData.RankLevel.
+            level: self.catalog.rank_level(s.state.experience),
             last_login_time: TdrDateTime::default(),
             clan_id: self.store.clan_of(s.state.uin)?.map_or(0, |(id, _)| id),
             ..Default::default()
@@ -135,6 +136,10 @@ impl ZoneService {
         out.push(self.player_info_frame(s, true)?);
         out.extend(rest);
         out.extend(self.sns_frames(s.state.uin)?);
+        // Inferred timing for the completion list used by GfxMovie_NewGuide.CheckFinishData.
+        if let Some(frame) = self.local_match_info(c.uin)? {
+            out.push(frame);
+        }
         out.push(login::NtfZoneHints(0).frame()?);
         Ok(out)
     }
@@ -247,6 +252,7 @@ impl ZoneService {
             lcmd::REQ_CLMATCHSEASONTIME => Ok(vec![login::ResClMatchSeasonTime::default().frame()?]),
             lcmd::REQ_DAILYNOTICERSC => Ok(vec![login::ResDailyNoticeRsc.frame()?]),
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
+            other if crate::records::RECORDS_HANDLED.contains(&other) => self.handle_record(c, req),
             other if crate::match_results::MATCH_RESULTS_HANDLED.contains(&other) => self.handle_match_results(c, req),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),

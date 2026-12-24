@@ -120,6 +120,7 @@ name = "af-store"
 version = "0.1.0"
 dependencies = [
  "af-game",
+ "af-proto",
  "rusqlite",
  "thiserror",
 ]

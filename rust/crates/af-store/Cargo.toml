@@ -7,5 +7,6 @@ license.workspace = true
 
 [dependencies]
 af-game.workspace = true
+af-proto.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true

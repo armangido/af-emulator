@@ -12,13 +12,23 @@ pub mod ids;
 pub mod login;
 pub mod match_results;
 pub mod messages;
+pub mod records;
 pub mod room;
 pub mod verify;
 
 pub use login::*;
 pub use messages::*;
 
-use af_tdr::{Reader, Result, Writer};
+use af_tdr::{Reader, Result, TdrError, Writer};
+
+/// Reject negative refer counts and counts above the metalib capacity.
+fn count_of(n: i64, field: &'static str, cap: usize) -> Result<usize> {
+    let n = usize::try_from(n).map_err(|_| TdrError::ArrayTooLong { field, count: 0, cap })?;
+    if n > cap {
+        return Err(TdrError::ArrayTooLong { field, count: n, cap });
+    }
+    Ok(n)
+}
 
 /// One field as compiled in the metalib.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
