@@ -6,6 +6,18 @@
 [![Status](https://img.shields.io/badge/status-preservation%20research-orange)](rust/README.md)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+## Start here
+
+| I want to… | Read this |
+|---|---|
+| 🎮 **Play on my own PC** | **[Guide for local players](docs/PLAYERS.md)**: download a build, make your key, patch the client, start the server and log in. About 15 minutes, Windows. |
+| 🖥️ **Run a server for other players** | **[Guide for server operators](docs/OPERATORS.md)**: install on Linux, accounts, ports, the dedicated game server for matches, backups and updates. |
+| ⬇️ **Just get the server** | **[Releases](https://github.com/armangido/af-emulator/releases)**: a Windows and a Linux build of every change to `main`. |
+
+Works today: login, inventory, the Mall, channels, rooms, clans and friends; matches run on a separate dedicated game server. Not yet: chat, mail and gifts, match results, records, achievements and missions.
+
+---
+
 An unofficial **Assault Fire PH** preservation/server-emulation project, written in Rust.
 
 The server reads its message layouts from the game's own files and is set up with one file, `server.toml`. It does login, inventory, the Mall, channels, rooms, clans and friends. When a room's owner presses **Start**, the players are sent to a dedicated game server, such as the Linux one. [rust/README.md](rust/README.md) lists what is handled, how each part was checked against the game, and what is not done yet.
@@ -247,7 +259,7 @@ A single dedicated server plays the map it was started with and ignores the room
 | `rust/` | The server (Cargo workspace). Build, test and design notes: [rust/README.md](rust/README.md). |
 | `tools/setup/` | Key pair and hosts-file helpers (step 4 and 6). |
 | `tools/patches/` | Client checks and compatibility patches (step 5). |
-| `docs/` | Launcher error notes and launch requirements. |
+| `docs/` | The [player](docs/PLAYERS.md) and [operator](docs/OPERATORS.md) guides, launcher error notes and launch requirements. |
 | `tests/` | Tests for the Python client tools in `tools/`. |
 
 Run the checks before a pull request:
