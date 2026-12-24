@@ -24,8 +24,8 @@ use sha2::{Digest, Sha256};
 const AAD: &[u8] = b"AFPH-LOBBY-1";
 /// The zone waits for the answer, so it must be short.
 const TIMEOUT: Duration = Duration::from_millis(1500);
-/// A new match may have to wait until its map is loaded.
-const START_TIMEOUT: Duration = Duration::from_secs(12);
+/// A new match may have to wait until its map and rooms are loaded, from a slow disk too.
+const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What the dedicated server is told about a player.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
