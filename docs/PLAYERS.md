@@ -82,6 +82,8 @@ auto_register = true           # your first login creates the account
 
 `auto_register` creates an account with whatever name and password you type in the launcher the first time. That is fine on your own PC; turn it off if other people can reach the server.
 
+Instead of `auto_register`, you can make the account on the server's own web page (step 6).
+
 ## 6. Start the server, then the game
 
 ```powershell
@@ -91,11 +93,38 @@ auto_register = true           # your first login creates the account
 
 `check` should end with `0 mismatch(es)` and the item and commodity counts. `serve` prints five `listening on` lines. Leave that window open while you play.
 
+`serve` also starts a small web site on this PC, at <http://127.0.0.1:8080>:
+
+- **<http://127.0.0.1:8080/register>** creates a game account: pick a login name (3-24 letters, digits, `.`, `_` or `-`) and a password (8-72 characters).
+- **<http://127.0.0.1:8080/admin>** is the admin panel: who is online, every account, new passwords, and turning an account's logins off or on. It stays off until you set a password for it in `server.toml`:
+
+```toml
+[web]
+admin_password = "pick-a-long-password"   # at least 10 characters
+```
+
+Both pages open only on this PC unless you change `[web]` (see [Playing with friends](#playing-with-friends-on-your-home-network)).
+
 Now open the Assault Fire launcher and log in. The first time, the game asks for your character name.
+
+## Playing with friends on your home network
+
+The server can run on one PC for everyone in the house:
+
+1. On the server PC, set `[server] host` to that PC's network address (for example `192.168.1.50`; `ipconfig` shows it as "IPv4 Address").
+2. Each friend points their game at that address by editing the four TCLS files as in [README step 6](../README.md#6-point-the-game-client-at-your-server-tcls-config), and puts the server's `APClient.dat` in their `TCLS\config` (step 2 made it on the server PC).
+3. To let friends make their own accounts, open the registration page to the home network:
+
+```toml
+[web]
+registration_access = "lan"   # this PC and home network addresses
+```
+
+   They then open `http://192.168.1.50:8080/register` (with your server's address). Keep `admin_access = "local"` so only you reach the admin panel. Windows may ask to allow `af-server.exe` through the firewall: allow it on private networks only.
 
 ## What works today
 
-Login, your character name, inventory (equip, take off, drop, repair, extend), the Mall, channels, rooms, clans and friends. Your accounts and items are kept in `server\assaultfire_accounts.sqlite3`.
+Login, your character name, inventory (equip, take off, drop, repair, extend), the Mall, channels, rooms, clans and friends, the account registration page and the admin panel. Your accounts and items are kept in `server\assaultfire_accounts.sqlite3`.
 
 Not yet: playing a match needs a separate dedicated game server (see [OPERATORS.md](OPERATORS.md#dedicated-game-server)); without one, **Start** in a room says no game server was found. Chat, mail and gifts, match results and experience, records, achievements and missions are not in the builds yet. [rust/README.md](../rust/README.md) has the full list.
 
@@ -113,5 +142,5 @@ Download the newest build, unzip it over the old folder (or into a new one and c
 
 - **The launcher says the key or TCLS build is wrong:** run the step 3 check again.
 - **`check` reports mismatches:** your game folder is not PH v1.0.0.24, or `[game] root` points at the wrong folder.
-- **`serve` says a port is in use:** another server (or an old copy of this one) is still running. Close it.
+- **`serve` says a port is in use:** another server (or an old copy of this one) is still running. Close it. If another program uses port 8080, set `[web] port` to another number, or `[web] enabled = false` to turn the web site off.
 - **Launcher error codes:** see [LAUNCHER_ERRORS.md](LAUNCHER_ERRORS.md).

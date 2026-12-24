@@ -212,6 +212,10 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 
 Not yet: gift requests to friends, friend messages, closeness and ratings, QQ friends, friend cards.
 
+## Web site
+
+`crates/af-server/src/web.rs` serves a registration page (`/register`) and an admin panel (`/admin`) next to the game listeners, configured in `[web]`. Registration uses the same account rules and verifiers as `account-create` and stores the visitor's address; the admin panel lists the server's state and accounts and can create accounts, set passwords and disable or enable logins (the `status` column the AUTH check already reads). `registration_access` and `admin_access` (`local`, `lan`, `any`) are checked against each visitor's address; both default to `local`. The admin panel stays off without a password, uses an HttpOnly SameSite=Strict cookie and a per-session form token, and locks an address out after 5 wrong passwords. Plain HTTP with std only, no extra dependencies.
+
 ## Next milestones
 
 1. Pass the room's map and players to the dedicated server, match results.
