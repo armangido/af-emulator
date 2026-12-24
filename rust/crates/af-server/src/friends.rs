@@ -119,7 +119,7 @@ fn names(kind: u16, list: &[Contact]) -> ZN2C_NtfFriendName {
 }
 
 impl ZoneService {
-    fn my_nickname(c: &Client) -> String {
+    pub(crate) fn my_nickname(c: &Client) -> String {
         c.session.as_ref().and_then(|s| s.state.nickname.clone()).unwrap_or_default()
     }
 
@@ -186,7 +186,7 @@ impl ZoneService {
     }
 
     /// `uin` given directly, or else the owner of `nickname`.
-    fn resolve(&self, uin: u64, nickname: &str) -> Result<Option<u32>> {
+    pub(crate) fn resolve(&self, uin: u64, nickname: &str) -> Result<Option<u32>> {
         if uin != 0 {
             return Ok(Some(uin32(uin)).filter(|u| *u != 0));
         }

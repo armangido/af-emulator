@@ -251,6 +251,7 @@ impl ZoneService {
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
+            other if crate::chat::CHAT_HANDLED.contains(&other) => self.handle_chat(c, req),
             _ => {
                 self.ensure_session(c)?;
                 let s = c.session.as_mut().expect("session");
