@@ -124,6 +124,13 @@ impl ZoneService {
         Ok(out)
     }
 
+    /// Show new gifts to a receiver who is online now (the admin panel's gifts).
+    pub(crate) fn push_new_gifts(&mut self, uin: u32, gifts: &[Gift]) -> Result<()> {
+        let frames = gift_frames(uin, EGIFTOPERATION_ADD, gifts)?;
+        self.push_mail(uin, frames);
+        Ok(())
+    }
+
     fn push_mail(&mut self, uin: u32, frames: impl IntoIterator<Item = AppFrame>) {
         // A connection can be online before its login profile. That profile will
         // replay persisted rows, so queue pushes only after it has been published.

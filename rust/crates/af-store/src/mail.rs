@@ -89,12 +89,12 @@ pub struct Gift {
     pub claimed: bool,
 }
 
-const GIFTS: &str = "
+pub(crate) const GIFTS: &str = "
     SELECT g.id, p.payer, p.receiver, p.payer_nickname, p.receiver_nickname,
            p.created_at, g.commodity, g.price_index, g.hours, g.item_ids, g.claimed
     FROM rs_mail_gift g JOIN rs_mail_purchase p ON p.id = g.purchase_id";
 
-fn gift(row: &Row<'_>) -> rusqlite::Result<Gift> {
+pub(crate) fn gift(row: &Row<'_>) -> rusqlite::Result<Gift> {
     let raw: Vec<u8> = row.get(9)?;
     let (ids, remainder) = raw.as_chunks::<4>();
     if !remainder.is_empty() {

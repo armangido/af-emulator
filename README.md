@@ -14,7 +14,7 @@
 | 🖥️ **Run a server for other players** | **[Guide for server operators](docs/OPERATORS.md)**: install on Linux, accounts, ports, the dedicated game server for matches, backups and updates. |
 | ⬇️ **Just get the server** | **[Releases](https://github.com/armangido/af-emulator/releases)**: a Windows and a Linux build of every change to `main`. |
 
-Works today: login, inventory, the Mall, channels, rooms, clans and friends, plus an account registration page and an admin panel (this PC only unless you open them up); matches run on a separate dedicated game server. Not yet: chat, mail and gifts, match results, records, achievements and missions.
+Works today: login, inventory, the Mall, channels, rooms, clans and friends, chat and mail, plus an account registration page and an admin panel for accounts, wallets, items and gifts (this PC only unless you open them up); matches run on a separate dedicated game server. Not yet: match results, records, achievements and missions.
 
 ---
 

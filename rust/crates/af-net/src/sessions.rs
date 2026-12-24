@@ -366,6 +366,11 @@ impl SessionStore {
         Ok(out)
     }
 
+    /// `Some(true)` for an active account, `Some(false)` for a disabled one, `None` if there is none.
+    pub fn account_active(&self, uin: u32) -> Result<Option<bool>> {
+        Ok(self.conn.query_row("SELECT status FROM accounts WHERE uin = ?1", [uin], |r| r.get::<_, String>(0)).optional()?.map(|s| s == "active"))
+    }
+
     /// Enable or disable logins for an account (`active` or `disabled`).
     pub fn set_account_status(&self, uin: u32, active: bool) -> Result<bool> {
         let status = if active { "active" } else { "disabled" };
