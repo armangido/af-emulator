@@ -310,6 +310,8 @@ impl ZoneService {
 
     /// A zone connection for `uin` is up.
     pub fn on_connect(&mut self, uin: u32) {
+        let now = self.now();
+        self.mission_since.entry(uin).or_insert(now);
         if self.online.insert(uin)
             && let Err(e) = self.announce_presence(uin, af_proto::friend::EFST_LOGIN)
         {
@@ -319,6 +321,10 @@ impl ZoneService {
 
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
+        if let Err(e) = self.mission_disconnect(uin) {
+            eprintln!("[af-server] mission checkpoint failed: {e}");
+        }
+        self.mission_since.remove(&uin);
         if self.online.remove(&uin)
             && let Err(e) = self.announce_presence(uin, af_proto::friend::EFST_LOGOUT)
         {

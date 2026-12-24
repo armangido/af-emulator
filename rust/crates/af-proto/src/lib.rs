@@ -11,6 +11,7 @@ pub mod geo;
 pub mod ids;
 pub mod login;
 pub mod messages;
+pub mod mission;
 pub mod room;
 pub mod verify;
 

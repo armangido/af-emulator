@@ -125,7 +125,7 @@ impl ZoneService {
     }
 
     /// The profile publish after FF05 (or after A147 for a new character).
-    fn profile_frames(&self, c: &Client) -> Result<Vec<AppFrame>> {
+    fn profile_frames(&mut self, c: &Client) -> Result<Vec<AppFrame>> {
         let s = c.session.as_ref().expect("session opened before the profile publish");
         let mut out = vec![self.player_info_frame(s, false)?];
         let login_frames = self.login_frames(s)?;
@@ -135,6 +135,7 @@ impl ZoneService {
         out.push(self.player_info_frame(s, true)?);
         out.extend(rest);
         out.extend(self.sns_frames(s.state.uin)?);
+        out.extend(self.mission_profile(s)?);
         out.push(login::NtfZoneHints(0).frame()?);
         Ok(out)
     }
@@ -176,7 +177,13 @@ impl ZoneService {
                 c.awaiting_ff05 = false;
                 self.profile_frames(c)
             }
-            lcmd::REQ_HEARTBEAT => Ok(vec![login::ResHeartbeat(0).frame()?]),
+            lcmd::REQ_HEARTBEAT => {
+                let mut out = vec![login::ResHeartbeat(0).frame()?];
+                if let Some(s) = c.session.as_mut() {
+                    self.mission_rollover(s, &mut out)?;
+                }
+                Ok(out)
+            }
             lcmd::REQ_CHECK_NICKNAME => {
                 let result = match parse_nickname(body) {
                     Some(n) if valid_nickname(&n) => {
@@ -249,6 +256,7 @@ impl ZoneService {
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
+            other if crate::missions::MISSION_HANDLED.contains(&other) => self.handle_mission(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             _ => {
                 self.ensure_session(c)?;

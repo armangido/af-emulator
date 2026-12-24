@@ -39,7 +39,12 @@ fn main() -> ExitCode {
     if sub == "account-create" {
         return account_create(&config, &positional);
     }
-    let (svc, rep) = match boot(&config) {
+    let start = if sub == "check" && std::env::var_os("AF_CHECK_IN_MEMORY").as_deref() == Some("1".as_ref()) {
+        af_server::boot::check_in_memory
+    } else {
+        boot
+    };
+    let (svc, rep) = match start(&config) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("af-server: {e}");
@@ -126,7 +131,7 @@ fn print_report(r: &BootReport) {
     for m in &r.mismatches {
         println!("  MISMATCH {m}");
     }
-    println!("catalog: {} items, {} commodities", r.items, r.commodities);
+    println!("catalog: {} items, {} commodities, {} open missions", r.items, r.commodities, r.missions);
 }
 
 fn show(label: &str, frames: &[AppFrame]) {

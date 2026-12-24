@@ -131,7 +131,9 @@ cargo run --release -p af-server -- serve   --config server.toml
 `APClient.dat` (the same `PRIVATE.PEM` the Python server uses). Logins check the `accounts` table;
 existing website registrations work unchanged.
 
-`check` verifies the protocol, loads both catalogs and opens the database. `dry-run` plays a
+`check` verifies the protocol, loads the catalogs and opens the database. Set
+`AF_CHECK_IN_MEMORY=1` for a schema check in an isolated database when checking a live config.
+`dry-run` plays a
 scripted session for a fresh in-memory player: take off and re-equip the starter shotgun, switch
 backpacks, buy a GP durability weapon, wear it down, repair it, buy an MP time-limited weapon,
 extend it, then drop the first weapon.
@@ -210,6 +212,22 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 `InviteeUin` of A14C.
 
 Not yet: gift requests to friends, friend messages, closeness and ratings, QQ friends, friend cards.
+
+## Missions and daily tasks
+
+The zone loads open tasks from `TGame/Data/S_ResourceMission.bin` and rank thresholds from
+`DefaultRankData.ini`. D001–D013 cover offers, progress, acceptance, view state, timers,
+drop and commit. D020 and D008 cannot grant client-reported progress in this PH catalog.
+D014–D019 have rejection or notification handling only. No survey or QT task is open.
+A fresh account has no eligible task until rank 2 without a net café entitlement.
+
+`rs_missions` and `rs_mission_finishes` retain progress and completion counts. GP/MP
+credits commit with the claim and publish the shop wallet and Consumer List frames.
+The per-player random draw, weekly anchor, failed-only drop and notification order are
+inferred. Daily cycles roll over at 00:00 UTC. Online time works for missions 37–39.
+Match qualification and clan prestige are pending. Settlement can call
+`ZoneService::record_match_progress` with the owned GID, exact catalog goal and verified
+cumulative total. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
 
 ## Next milestones
 

@@ -10,6 +10,7 @@
 //! only ASCII structure is parsed, which is safe because GBK trail bytes never collide with
 //! `"`, `,`, `(` or `)`.
 
+pub mod mission;
 pub mod ue3;
 
 use aes::Aes128;
@@ -130,6 +131,7 @@ impl Commodity {
 
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
+    pub missions: mission::Missions,
     pub items: BTreeMap<i32, Item>,
     pub commodities: BTreeMap<i32, Commodity>,
 }
@@ -143,7 +145,10 @@ impl Catalog {
         };
         let items = decrypt(&read("DefaultItemLibrary.ini")?, "DefaultItemLibrary.ini")?;
         let comms = decrypt(&read("DefaultCommodityLibrary.ini")?, "DefaultCommodityLibrary.ini")?;
-        Self::from_plaintext(&items, &comms)
+        let mut catalog = Self::from_plaintext(&items, &comms)?;
+        let ranks = decrypt(&read("DefaultRankData.ini")?, "DefaultRankData.ini")?;
+        catalog.missions = mission::Missions::parse(&read("../Data/S_ResourceMission.bin")?, &ranks)?;
+        Ok(catalog)
     }
 
     pub fn from_plaintext(items: &[u8], commodities: &[u8]) -> Result<Self, CatalogError> {
