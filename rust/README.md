@@ -168,6 +168,18 @@ Inferred, not read from the game: A10B is followed by A105 for the creator (Pyth
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
 `EPlayerState_*` value.
 
+## Match results
+
+The zone handles common-room quit (A117–A119), successful loading (A11C/A11D), and
+return to the waiting room (A122). A failed load updates the seat with A119. The zone
+infers the notification order and releases the room's join tickets after its last
+active seat leaves. `match_results.rs` cites the client functions for each message.
+
+Normal settlement needs the stock Linux server's result feed. `TGGame.EndGame` calls
+`TGOnlineDS.SendGameOverReport`, and the client scoreboard receives A11B. The Linux
+report connection and reward formulas are unverified. Scoreboard settlement, player
+statistics, and XP and GP changes are pending.
+
 ## Clans
 
 Clans are "Team" in the PH client (`TGOnlineTeamRoom`, `GfxMovie_TeamRoom`). The 67 clan
@@ -210,7 +222,26 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
 `InviteeUin` of A14C.
 
-Not yet: gift requests to friends, friend messages, closeness and ratings, QQ friends, friend cards.
+Not yet: gift requests to friends, closeness and ratings, QQ friends, friend cards.
+
+## Chat
+
+The PH Rust zone handles channel, room and clan ("Team") broadcasts (A403/A404) and
+stranger, friend and clan-member whispers (A405/A406). Senders get A408 on success or
+A402 on failure. The generated layouts and wire values come from `proto_c2zn.tdr`.
+`TGOnlineClient`, `TGOnlineChatManager`, the two chat movies and `GfxMovie_FriendWhisper`
+show how the PH client submits messages and displays replies.
+
+Channel broadcasts use the zone's single channel. Room and clan broadcasts use current
+membership. A whisper blocked by `rs_enemy` gets the same reply as an offline target,
+an inferred fallback because the scripts show only client-side blacklist filtering.
+
+GM commands, banned-word filtering, voice, paid/system broadcasts, clan speech bans
+and game-specific chat channels remain outside this implementation.
+
+## Web site
+
+`crates/af-server/src/web.rs` serves a registration page (`/register`) and an admin panel (`/admin`) next to the game listeners, configured in `[web]`. Registration uses the same account rules and verifiers as `account-create` and stores the visitor's address; the admin panel lists the server's state and accounts and can create accounts, set passwords and disable or enable logins (the `status` column the AUTH check already reads). `registration_access` and `admin_access` (`local`, `lan`, `any`) are checked against each visitor's address; both default to `local`. The admin panel stays off without a password, uses an HttpOnly SameSite=Strict cookie and a per-session form token, and locks an address out after 5 wrong passwords. Plain HTTP with std only, no extra dependencies.
 
 ## Next milestones
 

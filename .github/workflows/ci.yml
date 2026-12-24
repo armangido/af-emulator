@@ -36,14 +36,18 @@ jobs:
           python -m pip install -r requirements.txt "pytest>=8,<9"
 
       - name: Compile Python sources
-        run: python -m compileall -q tools translations tests
+        run: python -m compileall -q tools tests
 
       - name: Run tests
         run: python -m pytest -v tests
 
   rust:
-    name: Rust rewrite (rust/)
-    runs-on: ubuntu-latest
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
       run:

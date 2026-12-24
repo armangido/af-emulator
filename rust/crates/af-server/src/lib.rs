@@ -5,13 +5,16 @@
 //! decrypted frames and encrypts what it returns.
 
 pub mod boot;
+pub mod chat;
 pub mod clans;
 pub mod friends;
 pub mod lobby;
 pub mod mail;
+mod match_results;
 pub mod net;
 pub mod rooms;
 pub mod tickets;
+pub mod web;
 
 use af_catalog::Catalog;
 use af_config::{PropNotifyCmd, ServerToml};
