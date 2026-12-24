@@ -1,0 +1,112 @@
+name: Release build
+
+# Every push to main builds af-server for Linux and Windows and publishes the
+# packages as a GitHub release. Pull requests and other branches never publish.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            exe: af-server
+          - os: windows-latest
+            target: windows-x86_64
+            exe: af-server.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Update stable toolchain
+        run: rustup update stable && rustup default stable
+
+      - name: Test
+        working-directory: rust
+        run: cargo test --workspace --locked
+
+      - name: Build release binary
+        working-directory: rust
+        run: cargo build --release --locked -p af-server
+
+      # Only files from this repository go in the package: the binary, the example
+      # config (no real paths or secrets), the setup docs and the client helper tools.
+      - name: Package
+        run: |
+          name="af-server-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "rust/target/release/${{ matrix.exe }}" "dist/$name/"
+          cp rust/server.example.toml README.md LICENSE requirements.txt "dist/$name/"
+          cp -r tools "dist/$name/tools"
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+          else
+            tar -czf "$name.tar.gz" "$name"
+          fi
+          rm -rf "$name"
+          ls -l
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: af-server-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum af-server-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          short="${GITHUB_SHA::7}"
+          tag="build-${{ github.run_number }}"
+          notes="Automatic build of main at ${short}.
+
+          - af-server-linux-x86_64.tar.gz: Linux x86-64
+          - af-server-windows-x86_64.zip: Windows x86-64
+
+          Each package holds af-server, server.example.toml, the README with the setup steps, and the client helper tools in tools/. No keys, databases or game files are included. Commit: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
+          gh release create "$tag" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "Build ${{ github.run_number }} (${short})" \
+            --notes "$notes" \
+            --latest

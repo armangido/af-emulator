@@ -6,14 +6,24 @@
 [![Status](https://img.shields.io/badge/status-preservation%20research-orange)](rust/README.md)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+## Start here
+
+| I want to… | Read this |
+|---|---|
+| 🎮 **Play on my own PC** | **[Guide for local players](docs/PLAYERS.md)**: download a build, make your key, patch the client, start the server and log in. About 15 minutes, Windows. |
+| 🖥️ **Run a server for other players** | **[Guide for server operators](docs/OPERATORS.md)**: install on Linux, accounts, ports, the dedicated game server for matches, backups and updates. |
+| ⬇️ **Just get the server** | **[Releases](https://github.com/armangido/af-emulator/releases)**: a Windows and a Linux build of every change to `main`. |
+
+Works today: login, inventory, the Mall, channels, rooms, clans and friends, plus an account registration page and an admin panel (this PC only unless you open them up); matches run on a separate dedicated game server. Not yet: chat, mail and gifts, match results, records, achievements and missions.
+
+---
+
 An unofficial **Assault Fire PH** preservation/server-emulation project, written in Rust.
 
 The server reads its message layouts from the game's own files and is set up with one file, `server.toml`. It does login, inventory, the Mall, channels, rooms, clans and friends. When a room's owner presses **Start**, the players are sent to a dedicated game server, such as the Linux one. [rust/README.md](rust/README.md) lists what is handled, how each part was checked against the game, and what is not done yet.
 
 > [!NOTE]
 > The older Python server is kept unchanged on the [`legacy/python-final`](https://github.com/armangido/af-emulator/tree/legacy/python-final) branch (and the earlier snapshot on [`legacy/python`](https://github.com/armangido/af-emulator/tree/legacy/python)). It is no longer developed.
-
-**In-game English translations:** [Install and restore translation corrections](translations/README.md). Report bad or untranslated text using the [translation issue form](https://github.com/armangido/af-emulator/issues/new?template=translation-report.yml).
 
 > [!WARNING]
 > **Anti-scam notice — this emulator is free**
@@ -50,6 +60,8 @@ The server reads its message layouts from the game's own files and is set up wit
 # Setup
 
 You need: your own Assault Fire PH v1.0.0.24 folder, Rust, and Python 3.10 or newer for the client helper tools in `tools/` (key pair, TCLS check and patch, TGame date patch, hosts file). The server itself is only Rust.
+
+**Ready-made builds:** every change to `main` publishes a build on the [Releases page](https://github.com/armangido/af-emulator/releases): `af-server-windows-x86_64.zip` and `af-server-linux-x86_64.tar.gz`. Each holds `af-server`, `server.example.toml`, this README and the `tools/` folder. With a build you can skip installing Rust and step 2; run the commands below from the unpacked folder and use `af-server.exe` (or `./af-server`) where they say `rust\target\release\af-server.exe`, and `server.example.toml` where they say `rust\server.example.toml`.
 
 ## 1. Install Rust and Python
 
@@ -97,6 +109,7 @@ Every setting has a comment. The ones to look at first:
 | `[features] enable_gifts` | `true` lets players buy shop items for friends. Off by default. |
 | `[network]` | Ports. Leave the defaults unless you also change them in TCLS (step 6). |
 | `[dedicated_server]` | Where rooms go when the owner presses Start (step 8). |
+| `[web]` | The registration page and admin panel, and who may open them: `local` (default), `lan` or `any`. See [the operator guide](docs/OPERATORS.md#who-may-open-the-web-site). |
 
 `server.toml` holds paths on your PC, so it is ignored by Git.
 
@@ -208,7 +221,10 @@ rust\target\release\af-server.exe serve --config server.toml
 [af-server] DIR listening on ...:9010
 [af-server] ROLE listening on ...:65005
 [af-server] ZONE listening on ...:65006
+[af-server] WEB listening on 127.0.0.1:8080 (registration: this PC only; admin panel: off (no admin_password))
 ```
+
+Players can create accounts at <http://127.0.0.1:8080/register>; the admin panel is at `/admin` once `[web] admin_password` is set.
 
 Leave that window open while you play. To add an account by hand instead of `auto_register`:
 
@@ -247,9 +263,8 @@ A single dedicated server plays the map it was started with and ignores the room
 | `rust/` | The server (Cargo workspace). Build, test and design notes: [rust/README.md](rust/README.md). |
 | `tools/setup/` | Key pair and hosts-file helpers (step 4 and 6). |
 | `tools/patches/` | Client checks and compatibility patches (step 5). |
-| `translations/` | The in-game English translation corrections. |
-| `docs/` | Launcher error notes and launch requirements. |
-| `tests/` | Tests for the Python client tools in `tools/` and `translations/`. |
+| `docs/` | The [player](docs/PLAYERS.md) and [operator](docs/OPERATORS.md) guides, launcher error notes and launch requirements. |
+| `tests/` | Tests for the Python client tools in `tools/`. |
 
 Run the checks before a pull request:
 

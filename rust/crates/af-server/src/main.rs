@@ -5,7 +5,7 @@
 //! * `af-server dry-run [--config server.toml]` - run a scripted equip / buy / repair /
 //!   extend / drop session for a fresh in-memory player against the real game catalogs.
 //! * `af-server serve [--config server.toml]` - run the VERSION, AUTH, DIR, ROLE and ZONE
-//!   listeners for the game client.
+//!   listeners for the game client, and the web site (registration and admin panel, `[web]`).
 //! * `af-server account-create <username> <password> [--config server.toml]` - add a login
 //!   account (the same verifiers the Python website registration stores).
 
@@ -73,6 +73,26 @@ fn serve(svc: ZoneService) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let web_cfg = shared.zone.lock().unwrap_or_else(|e| e.into_inner()).cfg.web.clone();
+    if web_cfg.enabled {
+        let admin = match web_cfg.admin_password() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("af-server: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let listener = match af_server::web::bind(&web_cfg) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("af-server: cannot listen on {}:{} for WEB: {e}", web_cfg.bind(), web_cfg.port);
+                return ExitCode::FAILURE;
+            }
+        };
+        let web = af_server::web::Web::new(shared.clone(), web_cfg.clone(), admin);
+        eprintln!("[af-server] WEB listening on {}:{} ({})", web_cfg.bind(), web_cfg.port, web.summary());
+        af_server::web::spawn(web, listener);
+    }
     match af_server::net::serve(shared) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

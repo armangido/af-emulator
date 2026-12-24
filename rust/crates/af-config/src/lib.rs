@@ -29,6 +29,82 @@ pub struct ServerToml {
     pub inventory: InventoryConfig,
     pub shop: ShopConfig,
     pub logging: LoggingConfig,
+    pub web: WebConfig,
+}
+
+/// Who may open a part of the web site, judged by the visitor's address.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WebAccess {
+    /// Only this computer (127.0.0.1 / ::1). Default.
+    #[default]
+    Local,
+    /// This computer and private network addresses (10.x, 172.16-31.x, 192.168.x, link-local).
+    Lan,
+    /// Anyone who can reach the port, including the internet.
+    Any,
+}
+
+/// The built-in web site: player registration and the admin panel (`af-server serve`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfig {
+    pub enabled: bool,
+    pub port: u16,
+    /// The registration page (create a game account).
+    pub registration: bool,
+    pub registration_access: WebAccess,
+    /// Accounts one address may register per hour.
+    pub registrations_per_ip_per_hour: u32,
+    /// The admin panel is off while no admin password is set.
+    pub admin_access: WebAccess,
+    pub admin_password: String,
+    /// File with the admin password in its first line; wins over `admin_password`.
+    pub admin_password_file: Option<PathBuf>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            port: 8080,
+            registration: true,
+            registration_access: WebAccess::Local,
+            registrations_per_ip_per_hour: 3,
+            admin_access: WebAccess::Local,
+            admin_password: String::new(),
+            admin_password_file: None,
+        }
+    }
+}
+
+impl WebConfig {
+    /// Listen on every network card only when some part of the site is open beyond this PC.
+    pub fn bind(&self) -> std::net::IpAddr {
+        let local = self.registration_access == WebAccess::Local && self.admin_access == WebAccess::Local;
+        if local { Ipv4Addr::LOCALHOST.into() } else { Ipv4Addr::UNSPECIFIED.into() }
+    }
+
+    /// The admin password from `admin_password_file` or `admin_password`; `None` = panel off.
+    pub fn admin_password(&self) -> Result<Option<String>, ConfigError> {
+        let pw = match &self.admin_password_file {
+            Some(path) => std::fs::read_to_string(path)
+                .map_err(|source| ConfigError::Read { path: path.clone(), source })?
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            None => self.admin_password.clone(),
+        };
+        if pw.is_empty() {
+            return Ok(None);
+        }
+        if pw.chars().count() < 10 {
+            return Err(ConfigError::Invalid { key: "web.admin_password", reason: "must be at least 10 characters".into() });
+        }
+        Ok(Some(pw))
+    }
 }
 
 /// How strictly the protocol layouts are checked against the game's own `proto_c2zn.tdr`.
@@ -343,6 +419,12 @@ impl ServerToml {
         }
         if self.player.template_uin < 10001 {
             return Err(ConfigError::Invalid { key: "player.template_uin", reason: "UINs start at 10001".into() });
+        }
+        if self.web.enabled && self.web.port == 0 {
+            return Err(ConfigError::Invalid { key: "web.port", reason: "must not be 0".into() });
+        }
+        if self.web.admin_password_file.is_none() && !self.web.admin_password.is_empty() && self.web.admin_password.chars().count() < 10 {
+            return Err(ConfigError::Invalid { key: "web.admin_password", reason: "must be at least 10 characters".into() });
         }
         if self.shop.conf_url.len() >= 256 {
             return Err(ConfigError::Invalid { key: "shop.conf_url", reason: "must be under 256 bytes".into() });

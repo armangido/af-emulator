@@ -117,6 +117,18 @@ fn normalize_username(name: &str) -> Option<String> {
     ok.then(|| n.to_lowercase())
 }
 
+/// One account as the admin panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRow {
+    pub uin: u32,
+    pub username: String,
+    pub nickname: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub last_login_at: Option<String>,
+    pub registration_ip: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub uin: u32,
@@ -300,6 +312,81 @@ impl SessionStore {
         tx.execute("INSERT OR IGNORE INTO profiles (uin, nickname, created_at) VALUES (?1, NULL, ?2)", params![uin, now])?;
         tx.commit()?;
         Ok(Account { uin, username: username.trim().to_string() })
+    }
+
+    /// Create an account from the registration page, remembering the visitor's address.
+    pub fn create_account_from_web(&self, username: &str, password: &str, ip: IpAddr) -> Result<Account> {
+        let norm = normalize_username(username)
+            .ok_or_else(|| SessionError::Bad("username must be 3-24 letters, digits, '.', '_' or '-'".into()))?;
+        if !(8..=72).contains(&password.chars().count()) {
+            return Err(SessionError::Bad("password must be 8-72 characters".into()));
+        }
+        let salt = random_bytes::<16>();
+        let hash = pbkdf2(password.as_bytes(), &salt, self.pbkdf2_iterations);
+        self.insert_account(username, &norm, (&hash[..], &salt[..]), &ap_token(password), Some(canonical_ip(ip)))
+    }
+
+    pub fn account_count(&self) -> Result<u64> {
+        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    /// Accounts for the admin panel, newest first; `search` matches the login name or nickname.
+    pub fn list_accounts(&self, search: &str, limit: u32) -> Result<Vec<AccountRow>> {
+        let like = format!("%{}%", search.trim().to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let mut st = self.conn.prepare(
+            "SELECT a.uin, a.username, p.nickname, a.status, a.created_at, a.last_login_at, a.registration_ip
+             FROM accounts a LEFT JOIN profiles p ON p.uin = a.uin
+             WHERE a.username_norm LIKE ?1 ESCAPE '\\' OR lower(coalesce(p.nickname, '')) LIKE ?1 ESCAPE '\\'
+             ORDER BY a.uin DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![like, limit], |r| {
+            Ok(AccountRow {
+                uin: r.get(0)?,
+                username: r.get(1)?,
+                nickname: r.get(2)?,
+                status: r.get(3)?,
+                created_at: r.get(4)?,
+                last_login_at: r.get(5)?,
+                registration_ip: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Login names by UIN, for the online list.
+    pub fn usernames(&self, uins: &[u32]) -> Result<Vec<(u32, String)>> {
+        let mut st = self.conn.prepare("SELECT username FROM accounts WHERE uin = ?1")?;
+        let mut out = Vec::with_capacity(uins.len());
+        for &u in uins {
+            if let Some(name) = st.query_row([u], |r| r.get::<_, String>(0)).optional()? {
+                out.push((u, name));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Enable or disable logins for an account (`active` or `disabled`).
+    pub fn set_account_status(&self, uin: u32, active: bool) -> Result<bool> {
+        let status = if active { "active" } else { "disabled" };
+        Ok(self.conn.execute("UPDATE accounts SET status = ?1 WHERE uin = ?2", params![status, uin])? == 1)
+    }
+
+    /// Set a new password: both the website verifier and the launcher's AP token verifier.
+    pub fn set_password(&self, uin: u32, password: &str) -> Result<bool> {
+        if !(8..=72).contains(&password.chars().count()) {
+            return Err(SessionError::Bad("password must be 8-72 characters".into()));
+        }
+        let iters = self.pbkdf2_iterations;
+        let (salt, ap_salt) = (random_bytes::<16>(), random_bytes::<16>());
+        let hash = pbkdf2(password.as_bytes(), &salt, iters);
+        let ap_hash = pbkdf2(ap_token(password).as_bytes(), &ap_salt, iters);
+        let n = self.conn.execute(
+            "UPDATE accounts SET password_hash = ?1, password_salt = ?2, password_iterations = ?3,
+                                 ap_token_hash = ?4, ap_token_salt = ?5, ap_token_iterations = ?3 WHERE uin = ?6",
+            params![&hash[..], &salt[..], iters, &ap_hash[..], &ap_salt[..], uin],
+        )?;
+        Ok(n == 1)
     }
 
     // ------------------------------------------------------------------- tickets
