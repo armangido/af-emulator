@@ -1,7 +1,7 @@
 # af-server (Rust rewrite)
 
-This folder is the Rust rewrite of the Python emulator in `server/`. It is being built in
-milestones; the Python server stays in place until the Rust one reaches parity.
+This folder is the Assault Fire PH server, a Rust rewrite of the earlier Python emulator (kept on the `legacy/python-final` branch). It is built in
+milestones.
 
 **Milestone 1: inventory and shop.** Equip, take off, drop, item expiry, durability repair,
 time extension and Mall purchases, persisted in the same SQLite database the Python server uses.
@@ -108,7 +108,7 @@ crates/af-proto    message structs + IDs, verified against the metalib
 crates/af-config   server.toml
 crates/af-catalog  encrypted item/commodity library reader
 crates/af-game     player state, inventory, renew, shop rules (pure logic)
-crates/af-store    SQLite, schema-compatible with server/player_db.py
+crates/af-store    SQLite, schema-compatible with the Python server's database
 crates/af-net      login and connection: AUTH/AP, DIR, TACC role query, TPDU, ciphers, sessions
 crates/af-server   zone and lobby handlers, TCP listeners, `af-server` CLI
 ```
@@ -160,8 +160,9 @@ The client encrypts its UDP link with whatever key the lobby sends (TGame.exe so
 player's name, camp, experience and items on the Linux server first; the protocol is described in that file. Start and
 late join fail when the server does not confirm. A player who joins the same match again keeps the key. The clan name is not sent yet.
 Without a secret everybody gets `key` or `key_file` (all zeros by default), which fits the Windows dedicated-server path of the
-Python server and a Linux server with open login. The server runs the map it was started with; the room's map
-choice is not passed to it yet.
+Python server and a Linux server with open login. A new match also sends the
+room's mode, map, flags and player limit. The Linux server's lobby manager (`tools/afph/afph_lobbies.py`) starts an own match for
+each room with them and answers with its UDP port, which goes to the clients. A single server ignores them and plays its own map.
 
 Inferred, not read from the game: A10B is followed by A105 for the creator (Python live result),
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
@@ -226,4 +227,4 @@ Not yet: gift requests to friends, friend messages, closeness and ratings, QQ fr
 ## Next milestones
 
 1. Pass the room's map and players to the dedicated server, match results.
-2. Friends, clans, nickname change, development web, then retire `server/`.
+2. Nickname change and the systems listed as not done above.
