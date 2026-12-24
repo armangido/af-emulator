@@ -21,13 +21,26 @@ impl Report {
 }
 
 const ZONE_SPECS: &[&[Spec]] = &[
-    ALL_SPECS, crate::login::LOGIN_SPECS, crate::room::ROOM_SPECS, crate::clan::CLAN_SPECS,
-    crate::clan::CLAN2_SPECS, crate::friend::FRIEND_SPECS,
+    ALL_SPECS,
+    crate::login::LOGIN_SPECS,
+    crate::room::ROOM_SPECS,
+    crate::clan::CLAN_SPECS,
+    crate::clan::CLAN2_SPECS,
+    crate::friend::FRIEND_SPECS,
+    crate::match_results::MATCH_RESULTS_SPECS,
 ];
+
 const ZONE_MACROS: &[&[(&str, i32)]] = &[
-    MACROS, crate::login::LOGIN_MACROS, crate::room::ROOM_MACROS, crate::clan::CLAN_MACROS,
-    crate::clan::CLAN2_MACROS, crate::clan::CLAN_CONFIRM_MACROS, crate::clan::CLAN_ENUM_MACROS,
-    crate::friend::FRIEND_MACROS, crate::friend::FRIEND_ENUM_MACROS,
+    MACROS,
+    crate::login::LOGIN_MACROS,
+    crate::room::ROOM_MACROS,
+    crate::clan::CLAN_MACROS,
+    crate::clan::CLAN2_MACROS,
+    crate::clan::CLAN_CONFIRM_MACROS,
+    crate::clan::CLAN_ENUM_MACROS,
+    crate::friend::FRIEND_MACROS,
+    crate::friend::FRIEND_ENUM_MACROS,
+    crate::match_results::MATCH_RESULTS_MACROS,
 ];
 
 /// Zone protocol (`proto_c2zn.tdr`).

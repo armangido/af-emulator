@@ -168,6 +168,18 @@ Inferred, not read from the game: A10B is followed by A105 for the creator (Pyth
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
 `EPlayerState_*` value.
 
+## Match results
+
+The zone handles common-room quit (A117–A119), successful loading (A11C/A11D), and
+return to the waiting room (A122). A failed load updates the seat with A119. The zone
+infers the notification order and releases the room's join tickets after its last
+active seat leaves. `match_results.rs` cites the client functions for each message.
+
+Normal settlement needs the stock Linux server's result feed. `TGGame.EndGame` calls
+`TGOnlineDS.SendGameOverReport`, and the client scoreboard receives A11B. The Linux
+report connection and reward formulas are unverified. Scoreboard settlement, player
+statistics, and XP and GP changes are pending.
+
 ## Clans
 
 Clans are "Team" in the PH client (`TGOnlineTeamRoom`, `GfxMovie_TeamRoom`). The 67 clan
