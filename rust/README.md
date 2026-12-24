@@ -209,7 +209,22 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
 `InviteeUin` of A14C.
 
-Not yet: gift requests to friends, friend messages, closeness and ratings, QQ friends, friend cards.
+Not yet: gift requests to friends, closeness and ratings, QQ friends, friend cards.
+
+## Chat
+
+The PH Rust zone handles channel, room and clan ("Team") broadcasts (A403/A404) and
+stranger, friend and clan-member whispers (A405/A406). Senders get A408 on success or
+A402 on failure. The generated layouts and wire values come from `proto_c2zn.tdr`.
+`TGOnlineClient`, `TGOnlineChatManager`, the two chat movies and `GfxMovie_FriendWhisper`
+show how the PH client submits messages and displays replies.
+
+Channel broadcasts use the zone's single channel. Room and clan broadcasts use current
+membership. A whisper blocked by `rs_enemy` gets the same reply as an offline target,
+an inferred fallback because the scripts show only client-side blacklist filtering.
+
+GM commands, banned-word filtering, voice, paid/system broadcasts, clan speech bans
+and game-specific chat channels remain outside this implementation.
 
 ## Next milestones
 

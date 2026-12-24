@@ -5,6 +5,7 @@
 //! decrypted frames and encrypts what it returns.
 
 pub mod boot;
+pub mod chat;
 pub mod clans;
 pub mod friends;
 pub mod lobby;

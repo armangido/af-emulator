@@ -324,6 +324,11 @@ impl ZoneService {
         {
             eprintln!("[af-server] uin {uin}: telling friends about the logout failed: {e}");
         }
+        // A404/A406 are live notifications (GfxMovie_Chat.OnChatReceivedBroadcast/P2P).
+        // Drop unread chat on disconnect so a new connection never inherits the old inbox.
+        if let Some(outbox) = self.rooms.outbox.get_mut(&uin) {
+            outbox.retain(|f| !matches!(f.cmd, af_proto::chat::ZN2C_NtfChatBroadcast::CMD | af_proto::chat::ZN2C_NtfChatP2P::CMD));
+        }
         if let Err(e) = self.rooms.leave(uin, 0) {
             eprintln!("[af-server] uin {uin}: leaving room on disconnect failed: {e}");
         }
