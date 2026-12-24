@@ -1,0 +1,177 @@
+# Server operators: run an Assault Fire PH server for other players
+
+This guide is for running `af-server` for other people, on a home network or on the internet, usually on Linux. To play alone on your own Windows PC, use [PLAYERS.md](PLAYERS.md) instead.
+
+## What you need
+
+- A Linux x86-64 machine (Windows works the same way with the Windows build).
+- From an **Assault Fire PH v1.0.0.24** install: the `TGame/TDR` and `TGame/Config` folders. The server reads the message layouts and the item and shop catalogs from them and refuses to start if they don't match. Nothing else from the game is needed on the server.
+- An address your players can reach: an IPv4 address on your network or a public one. `[server] host` takes an IPv4 address, not a host name.
+
+## 1. Install
+
+Download `af-server-linux-x86_64.tar.gz` from the newest build on the [Releases page](https://github.com/armangido/af-emulator/releases) (every change to `main` publishes one; `SHA256SUMS.txt` holds the checksums) and unpack it:
+
+```sh
+sudo mkdir -p /opt/af-server && sudo chown "$USER" /opt/af-server
+tar -xzf af-server-linux-x86_64.tar.gz -C /opt/af-server --strip-components=1
+cd /opt/af-server
+```
+
+To build from source instead: install Rust from <https://rustup.rs>, then `cd rust && cargo build --release -p af-server`; the program is `rust/target/release/af-server`.
+
+## 2. Make the key pair
+
+The launcher encrypts each login with the public key in the client's `TCLS/config/APClient.dat`; the server holds the private key.
+
+```sh
+mkdir -p server
+openssl genrsa -out server/PRIVATE.PEM 1024
+openssl rsa -in server/PRIVATE.PEM -pubout -out APClient.dat
+chmod 600 server/PRIVATE.PEM
+```
+
+`APClient.dat` is the public half: give it to every player. `PRIVATE.PEM` never leaves the server. If it leaks, make a new pair and send players the new `APClient.dat`.
+
+## 3. Write server.toml
+
+```sh
+cp server.example.toml server.toml
+```
+
+The settings that matter for a shared server:
+
+```toml
+[game]
+root = '/srv/assaultfire'      # holds TGame/TDR and TGame/Config
+verify_protocol = "strict"     # refuse to start if the game files don't match
+
+[server]
+host = "192.0.2.10"            # the address players connect to (yours, not this example)
+bind = "0.0.0.0"
+name = "My Assault Fire"       # shown in the launcher's server list
+database = 'server/assaultfire_accounts.sqlite3'
+private_key = 'server/PRIVATE.PEM'
+max_connections_per_ip = 16    # lower than the default if the server is public
+
+[features]
+auto_register = false          # keep off: anyone could create accounts
+
+[logging]
+level = "info"
+path = '.logs/af-server.log'
+packet_capture = "off"         # "full" records private data, only for debugging
+```
+
+Every key has a comment in `server.example.toml`; unknown keys are refused, so a typo stops the server at start-up. `[player]` sets the wallet a new account starts with.
+
+## 4. Create accounts
+
+With `auto_register` off, add each player yourself:
+
+```sh
+./af-server account-create <name> <password> --config server.toml
+```
+
+The player chooses their character name the first time they log in.
+
+## 5. Check and start
+
+```sh
+./af-server check --config server.toml
+./af-server serve --config server.toml
+```
+
+`check` must end with `0 mismatch(es)` and the item and commodity counts. `serve` prints one `listening on` line per listener.
+
+To keep it running and restart it after a crash or reboot, a systemd unit works well (`/etc/systemd/system/af-server.service`):
+
+```ini
+[Unit]
+Description=Assault Fire PH server (af-server)
+After=network-online.target
+
+[Service]
+User=afserver
+WorkingDirectory=/opt/af-server
+ExecStart=/opt/af-server/af-server serve --config /opt/af-server/server.toml
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then `sudo systemctl enable --now af-server`, and `journalctl -u af-server -f` or `.logs/af-server.log` for the log.
+
+## 6. Open the ports
+
+Players need to reach these TCP ports (the numbers are `[network]` in `server.toml`; the clients' TCLS files must use the same ones):
+
+| Port | Listener |
+|---|---|
+| TCP 9060 | VERSION |
+| TCP 8000 | AUTH (login) |
+| TCP 9010 | DIR (server list) |
+| TCP 65005 | ROLE (character and zone list) |
+| TCP 65006 | ZONE (lobby, rooms, inventory, shop, clans, friends) |
+
+For matches, players also need the dedicated server's UDP port(s), below. The dedicated server's ticket port (`lobby_port`, TCP 7791 by default) is only between `af-server` and the dedicated server: don't open it to the internet.
+
+## 7. What each player does
+
+Each player needs their own PH v1.0.0.24 client, then:
+
+1. Put your `APClient.dat` in `TCLS\config` (keep a copy of their old one).
+2. Run the TCLS check and the TGame date patch from [PLAYERS.md step 3](PLAYERS.md#3-check-and-patch-the-game-client).
+3. Point the launcher at your server: edit the four files in `TCLS\config` as in [README step 6](../README.md#6-point-the-game-client-at-your-server-tcls-config), using your `[server] host`. (The hosts-file helper in PLAYERS.md points at `127.0.0.1`, so it is only for a server on the player's own PC.)
+4. Log in with the name and password you created for them.
+
+## Dedicated game server
+
+`af-server` runs the lobby. The match itself runs on a separate dedicated game server, such as the Linux one. Creating and joining rooms works without it; **Start** needs it.
+
+```toml
+[dedicated_server]
+enabled = true
+host = "192.0.2.20"      # where clients send match traffic; empty = [server] host
+port = 7790              # its UDP port (LISTEN_PORT in the Linux server's config)
+secret = "a-long-random-text-of-your-own"   # e.g. from: openssl rand -hex 24
+lobby_port = 7791        # its TCP ticket port (NZQQ_AFPH_LOBBY_PORT)
+```
+
+- **Join tickets (`secret`):** every player gets an own random key, and the dedicated server only lets in players this server sent, with the name, rank and items stored here. Put the same text in the first line of the Linux server's `NZQQ_AFPH_LOBBY_SECRET_FILE`. Keep it as private as `PRIVATE.PEM`. Without a secret, everyone shares one key and the Linux server must run with `NZQQ_AFPH_OPEN_LOGIN=1`, which lets anyone who can reach it join under any name: only for private tests.
+- **One server:** plays the map it was started with, one match at a time.
+- **Many rooms at once:** run the Linux server's lobby manager (`tools/afph/afph_lobbies.py` in that project) with the same `secret` and `lobby_port`. It starts a match per room on the room's map and tells `af-server` which UDP port to send players to. Open its match ports (UDP) to players.
+
+If Start says no game server was found, the `af-server` log names the reason (wrong secret, closed `lobby_port`, or another room still playing).
+
+## Backups
+
+Everything players own is in the SQLite database (`[server] database`, with `-wal` and `-shm` files beside it). Back it up while the server runs with:
+
+```sh
+sqlite3 server/assaultfire_accounts.sqlite3 ".backup 'backup-$(date +%F).sqlite3'"
+```
+
+Also keep a safe copy of `server/PRIVATE.PEM` and `server.toml`.
+
+## Updating
+
+1. Download the newest build and unpack it over the old one (your `server.toml`, `server/` folder and logs are not in the package, so they stay).
+2. Run `./af-server check --config server.toml`.
+3. Restart: `sudo systemctl restart af-server`.
+
+Back up the database before updating.
+
+## Security notes
+
+- Keep `auto_register` off on any server other people can reach.
+- `PRIVATE.PEM`, the dedicated-server `secret` and `.logs/` stay private. `packet_capture = "full"` writes logins and other private data to the log.
+- `max_connections` and `max_connections_per_ip` limit connections; lower them on a public server.
+- The game's own encryption protects logins and lobby traffic; there is no extra TLS layer.
+
+## What works today, and what doesn't yet
+
+Works: login, character names, inventory (equip, take off, drop, repair, extend), the Mall, channels, rooms, starting matches on a dedicated server with join tickets, clans and friends.
+
+Not yet in the builds: chat, mail and gifts, match results and experience, player records, achievements, missions, clan groups and the clan warehouse, and the other systems listed in [rust/README.md](../rust/README.md). The game sends those requests; the server logs them and does not answer, so the matching screens stay empty or wait.
