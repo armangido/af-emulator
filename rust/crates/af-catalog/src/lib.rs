@@ -10,6 +10,7 @@
 //! only ASCII structure is parsed, which is safe because GBK trail bytes never collide with
 //! `"`, `,`, `(` or `)`.
 
+pub mod achievement;
 pub mod ue3;
 
 use aes::Aes128;
@@ -130,12 +131,13 @@ impl Commodity {
 
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
+    pub achievements: achievement::Achievements,
     pub items: BTreeMap<i32, Item>,
     pub commodities: BTreeMap<i32, Commodity>,
 }
 
 impl Catalog {
-    /// Load both libraries from `<game>/TGame/Config`.
+    /// Load the item, commodity and achievement libraries from `<game>/TGame/Config`.
     pub fn load_dir(dir: &Path) -> Result<Self, CatalogError> {
         let read = |name: &str| {
             let p = dir.join(name);
@@ -143,7 +145,13 @@ impl Catalog {
         };
         let items = decrypt(&read("DefaultItemLibrary.ini")?, "DefaultItemLibrary.ini")?;
         let comms = decrypt(&read("DefaultCommodityLibrary.ini")?, "DefaultCommodityLibrary.ini")?;
-        Self::from_plaintext(&items, &comms)
+        let mut catalog = Self::from_plaintext(&items, &comms)?;
+        let system = achievement::SYSTEM;
+        let awards = achievement::AWARDS;
+        catalog.achievements = achievement::Achievements::parse(
+            &decrypt(&read(system)?, system)?, &decrypt(&read(awards)?, awards)?, &catalog,
+        )?;
+        Ok(catalog)
     }
 
     pub fn from_plaintext(items: &[u8], commodities: &[u8]) -> Result<Self, CatalogError> {

@@ -106,7 +106,7 @@ Still inferred, to confirm in a live session:
 crates/af-tdr      TDR codec, zone app frames, read-only proto_c2zn.tdr reader
 crates/af-proto    message structs + IDs, verified against the metalib
 crates/af-config   server.toml
-crates/af-catalog  encrypted item/commodity library reader
+crates/af-catalog  encrypted item, commodity and achievement library reader
 crates/af-game     player state, inventory, renew, shop rules (pure logic)
 crates/af-store    SQLite, schema-compatible with server/player_db.py
 crates/af-net      login and connection: AUTH/AP, DIR, TACC role query, TPDU, ciphers, sessions
@@ -210,6 +210,27 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 `InviteeUin` of A14C.
 
 Not yet: gift requests to friends, friend messages, closeness and ratings, QQ friends, friend cards.
+
+## Achievements and player cards
+
+C001–C012 cover category progress, earned cards, new completions, card edits, score,
+recent and per-level history, friend checks, card lookups, match card notices and
+score awards. The server loads 355 IDs across 440 stages from
+`DefaultTGAchievementSystem.ini` and six item bundles from `DefaultTGAchievementAward.ini`.
+Set `AF_PH_CONFIG_DIR` to the installed `TGame/Config` directory when running tests
+to exercise the full catalogs. SQLite stores progress, first completions, claims
+and the equipped card. A claim commits with the inventory and uses the shop's A00A path.
+
+Clan membership, friend count, GP/AP spending and storage size use server data.
+Match settlement should call `ZoneService::record_achievement_progress(uin, id, total)`
+with an absolute verified counter or 1 for a completed event, then deliver the returned
+C005 frames to that player. Kills, wins, mode objectives and QT voice conditions
+still need settlement. C00C cannot supply a counter.
+
+The current-stage encoding, timestamp units, rejection codes, C010 audience and
+C012-before-A00A order are inferred. The movie disables claims after any award bit
+is set. There is no monthly reset or activity-day eligibility rule yet. See
+`crates/af-server/src/achievements.rs` for the script references.
 
 ## Next milestones
 
