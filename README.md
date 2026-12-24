@@ -14,7 +14,7 @@
 | 🖥️ **Run a server for other players** | **[Guide for server operators](docs/OPERATORS.md)**: install on Linux, accounts, ports, the dedicated game server for matches, backups and updates. |
 | ⬇️ **Just get the server** | **[Releases](https://github.com/armangido/af-emulator/releases)**: a Windows and a Linux build of every change to `main`. |
 
-Works today: login, inventory, the Mall, channels, rooms, clans and friends; matches run on a separate dedicated game server. Not yet: chat, mail and gifts, match results, records, achievements and missions.
+Works today: login, inventory, the Mall, channels, rooms, clans and friends, plus an account registration page and an admin panel (this PC only unless you open them up); matches run on a separate dedicated game server. Not yet: chat, mail and gifts, match results, records, achievements and missions.
 
 ---
 
@@ -109,6 +109,7 @@ Every setting has a comment. The ones to look at first:
 | `[features] enable_gifts` | `true` lets players buy shop items for friends. Off by default. |
 | `[network]` | Ports. Leave the defaults unless you also change them in TCLS (step 6). |
 | `[dedicated_server]` | Where rooms go when the owner presses Start (step 8). |
+| `[web]` | The registration page and admin panel, and who may open them: `local` (default), `lan` or `any`. See [the operator guide](docs/OPERATORS.md#who-may-open-the-web-site). |
 
 `server.toml` holds paths on your PC, so it is ignored by Git.
 
@@ -220,7 +221,10 @@ rust\target\release\af-server.exe serve --config server.toml
 [af-server] DIR listening on ...:9010
 [af-server] ROLE listening on ...:65005
 [af-server] ZONE listening on ...:65006
+[af-server] WEB listening on 127.0.0.1:8080 (registration: this PC only; admin panel: off (no admin_password))
 ```
+
+Players can create accounts at <http://127.0.0.1:8080/register>; the admin panel is at `/admin` once `[web] admin_password` is set.
 
 Leave that window open while you play. To add an account by hand instead of `auto_register`:
 
