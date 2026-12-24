@@ -5,6 +5,8 @@
 //! [`Spec`] so [`verify::verify_against`] can prove, at server start, that the field names,
 //! TDR types, capacities, offsets, refer-count links and command IDs still match the binary.
 
+pub mod clan;
+pub mod friend;
 pub mod geo;
 pub mod ids;
 pub mod login;

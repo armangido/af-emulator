@@ -8,6 +8,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod clan;
+pub mod friend;
+pub use clan::{Clan, ClanMember, ClanRequest};
+pub use friend::Contact;
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("sqlite: {0}")]
@@ -112,6 +117,8 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(clan::CLAN_SCHEMA)?;
+        conn.execute_batch(friend::FRIEND_SCHEMA)?;
         Ok(Self { conn })
     }
 

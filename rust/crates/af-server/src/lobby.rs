@@ -118,6 +118,7 @@ impl ZoneService {
             cur_role_gid: if with_role && s.state.current_role_gid != 0 { s.ids.to_wire(s.state.current_role_gid) } else { 0 },
             level: 1,
             last_login_time: TdrDateTime::default(),
+            clan_id: self.store.clan_of(s.state.uin)?.map_or(0, |(id, _)| id),
             ..Default::default()
         };
         Ok(login::NtfPlayerInfo { result: err::ZONE_SUCC, info }.frame()?)
@@ -133,6 +134,7 @@ impl ZoneService {
         out.extend(rest.by_ref().take(n_props));
         out.push(self.player_info_frame(s, true)?);
         out.extend(rest);
+        out.extend(self.sns_frames(s.state.uin)?);
         out.push(login::NtfZoneHints(0).frame()?);
         Ok(out)
     }
@@ -246,6 +248,8 @@ impl ZoneService {
             lcmd::REQ_DAILYNOTICERSC => Ok(vec![login::ResDailyNoticeRsc.frame()?]),
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
+            other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
+            other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             _ => {
                 self.ensure_session(c)?;
                 let s = c.session.as_mut().expect("session");

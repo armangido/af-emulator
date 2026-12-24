@@ -167,6 +167,50 @@ Inferred, not read from the game: A10B is followed by A105 for the creator (Pyth
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
 `EPlayerState_*` value.
 
+## Clans
+
+Clans are "Team" in the PH client (`TGOnlineTeamRoom`, `GfxMovie_TeamRoom`). The 67 clan
+layouts in `crates/af-proto/src/clan.rs` are generated from PH's `proto_c2zn.tdr` by
+`tools/gen_tdr_structs.py` and checked by `af-server check`. Which request the client sends when,
+and the result codes it expects, come from the game's own UnrealScript source, which is stored in
+the decrypted `UTGame.u` and `TGameGfxUI.u` packages (`TextBuffer ScriptText` exports).
+
+Handled (`crates/af-server/src/clans.rs`): create, name check, search, rank list (the list the
+join page shows), recruit list and recruit settings, details, members, another clan's summary,
+join (public joins at once, "check" clans queue a request), approve list and approval, invite and
+accept, fire, promote and demote, quit, captain transfer, bulletin, introduction, dismiss, player
+clan names, and empty team groups, sub-teams, badges, messages and news. Members who are online get
+`ZN2C_NtfRefreshPlayer`, invites and approvals as they happen. A player's clan goes out in
+`NtfPlayerInfo.ClanID` at login. Clans live in the `rs_clan*` tables beside the Python server's own.
+
+Inferred: member status values (0 offline, 1 online, the client's `FriendStateType`), immediate
+dismissal, new clans hold 50 players and recruit with approval, and which side of
+`NtfRefreshPlayer` is the target.
+
+Not yet: badges for sale, clan matches and team groups, clan warehouse, merging, renaming, safe
+code and mail changes, prayer and contribution.
+
+## Friends
+
+The game's own files call friends "SNS". The 46 layouts in `crates/af-proto/src/friend.rs` are
+generated from `proto_c2zn.tdr` the same way as the clan ones. Result codes come from the game's
+UnrealScript (`TGOnlineClient`, `GfxMovie_AddFriend`, `GfxMovie_GeneralPlayerList`,
+`TGUI_FriendList`).
+
+Handled (`crates/af-server/src/friends.rs`): the friend list, blacklist and groups at login (A323
+plus names in A340), friend status, add by number or nickname, accept or refuse, delete,
+blacklist add and remove, find a player, friend groups (add, rename, delete, move a friend),
+privacy flags, inviting a friend to your room and their answer, inviting idle players, following
+a friend (A317, then A120 into the room), player experience lookups and the online player list.
+Friends get a notice when you log in or out. Stored in `rs_friend`, `rs_enemy`,
+`rs_friend_group` and `rs_sns_privacy`.
+
+Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offline, 1 online,
+2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
+`InviteeUin` of A14C.
+
+Not yet: gift requests to friends, friend messages, closeness and ratings, QQ friends, friend cards.
+
 ## Next milestones
 
 1. Pass the room's map and players to the dedicated server, match results.

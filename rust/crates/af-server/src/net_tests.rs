@@ -204,12 +204,12 @@ fn full_login_first_nickname_inventory_and_resume() {
     let info = login::NtfPlayerInfo::from_bytes(&a[1].body).unwrap();
     assert_eq!((info.info.nickname.as_str(), info.info.cur_role_gid), ("Sofia", 0));
     send(&mut z, &zc, 14, &login::ReqChangeRole { regular_role_index: 0, rebel_role_index: 0 });
-    // A147, A005, 3 x A006 (11 starter props), A005 with role, A00A wallet, FF13.
-    let a = recv_apps(&mut z, &mut zc, 8);
+    // A147, A005, 3 x A006 (11 starter props), A005 with role, A00A wallet, A323 friend list, FF13.
+    let a = recv_apps(&mut z, &mut zc, 9);
     let cmds: Vec<u16> = a.iter().map(|f| f.cmd).collect();
     assert_eq!(
         cmds,
-        vec![lcmd::RES_CHANGE_ROLE, lcmd::NTF_PLAYERINFO, cmd::NTF_PLAYERPROPS, cmd::NTF_PLAYERPROPS, cmd::NTF_PLAYERPROPS, lcmd::NTF_PLAYERINFO, cmd::NTF_UPDATEPLAYERPROPERTY, lcmd::NTF_ZONE_HINTS]
+        vec![lcmd::RES_CHANGE_ROLE, lcmd::NTF_PLAYERINFO, cmd::NTF_PLAYERPROPS, cmd::NTF_PLAYERPROPS, cmd::NTF_PLAYERPROPS, lcmd::NTF_PLAYERINFO, cmd::NTF_UPDATEPLAYERPROPERTY, af_proto::friend::ZN2C_NtfSnsInfoList::CMD, lcmd::NTF_ZONE_HINTS]
     );
     let with_role = login::NtfPlayerInfo::from_bytes(&a[5].body).unwrap();
     assert_eq!(with_role.info.cur_role_gid, (10001u64 << 32) | 1);
@@ -252,7 +252,7 @@ fn full_login_first_nickname_inventory_and_resume() {
     let res = login::ResLogin::from_bytes(&a[0].body).unwrap();
     assert_eq!(res.result, err::ZONE_SUCC);
     send(&mut z2, &zc2, 41, &login::NtfAntibotCliVer(9060));
-    let a = recv_apps(&mut z2, &mut zc2, 7);
+    let a = recv_apps(&mut z2, &mut zc2, 8);
     assert_eq!(a.first().unwrap().cmd, lcmd::NTF_PLAYERINFO);
     assert_eq!(a.last().unwrap().cmd, lcmd::NTF_ZONE_HINTS);
     // The take-off persisted: the QBS09 is now loose (owner 0) in the republished props.
