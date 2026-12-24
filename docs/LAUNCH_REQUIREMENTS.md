@@ -185,7 +185,7 @@ tools/patches/patch_tcls_suspended_launch.py
 Run the normal launcher first, log in, and stop at the **START** screen. Close/detach x32dbg, then run from the repository root:
 
 ```powershell
-.\.venv\Scripts\python.exe .\tools\patches\patch_tcls_suspended_launch.py
+python .\tools\patches\patch_tcls_suspended_launch.py
 ```
 
 When it prints:
@@ -230,7 +230,7 @@ If the TGame datetime signature does not match, the helper **does not resume the
 For manual inspection after both patches:
 
 ```powershell
-.\.venv\Scripts\python.exe .\tools\patches\patch_tcls_suspended_launch.py --leave-suspended
+python .\tools\patches\patch_tcls_suspended_launch.py --leave-suspended
 ```
 
 When using this combined helper, **do not run `patch_tgame_datetime.py` separately for the same launch**.
@@ -305,7 +305,7 @@ server\PRIVATE.PEM  <---- matching pair ---->  TCLS\config\APClient.dat
 Use:
 
 ```powershell
-.\.venv\Scripts\python.exe .\tools\setup\generate_local_rsa_keypair.py --client-config-dir "<game-root>\TCLS\config"
+python .\tools\setup\generate_local_rsa_keypair.py --client-config-dir "<game-root>\TCLS\config"
 ```
 
 The known local PH setup loads `APClient.dat` as a raw PEM public key after a verified TCLS compatibility patch.
@@ -335,7 +335,7 @@ B4        ->  B8
 Use the repository helper rather than editing bytes manually:
 
 ```powershell
-.\.venv\Scripts\python.exe .\tools\patches\patch_tcls_apclient_raw_pem.py "<game-root>\TCLS\Tenio\TCLS.dll" --apply
+python .\tools\patches\patch_tcls_apclient_raw_pem.py "<game-root>\TCLS\Tenio\TCLS.dll" --apply
 ```
 
 The helper accepts only the verified source hash, checks the original signatures, creates a backup, and requires the final hash to match the verified working DLL exactly.

@@ -11,7 +11,7 @@ body:
 
         Before filing, check:
         - docs/LAUNCHER_ERRORS.md
-        - docs/GETTING_STARTED.md
+        - README.md
         - docs/LAUNCH_REQUIREMENTS.md
 
   - type: dropdown
