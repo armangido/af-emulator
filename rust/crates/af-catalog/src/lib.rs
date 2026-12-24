@@ -117,6 +117,8 @@ pub struct Commodity {
     pub on_sale_date: i32,
     pub recall_date: i32,
     pub stack_prop: bool,
+    /// First entry of bGiveAndAskable (TGUI_ShopItemList.UpdateListData).
+    pub can_gift: bool,
 }
 
 impl Commodity {
@@ -190,6 +192,7 @@ impl Catalog {
                 on_sale_date: ue3::int(&m, "ItemOnSaleDate").unwrap_or(0),
                 recall_date: ue3::int(&m, "ItemRecallDate").unwrap_or(0),
                 stack_prop: ue3::boolean(&m, "bStackProp").unwrap_or(false),
+                can_gift: ue3::text(&m, "bGiveAndAskable").split(',').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             };
             if cat.commodities.insert(id, c).is_some() {
                 return Err(bad(format!("duplicate commodity {id}")));

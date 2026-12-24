@@ -10,6 +10,7 @@ pub mod friend;
 pub mod geo;
 pub mod ids;
 pub mod login;
+pub mod mail;
 pub mod messages;
 pub mod room;
 pub mod verify;

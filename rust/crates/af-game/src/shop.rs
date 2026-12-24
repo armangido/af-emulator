@@ -5,10 +5,11 @@
 //! client's own `Price` field is never trusted. Result codes are the metalib values
 //! (`SHOP_ERR_*` = 0x02xx); the Python server used 0x82xx for failures.
 
-use crate::{Cost, MoneyFlowRow, PlayerState, Prop, debit_rows};
-use af_catalog::Catalog;
+use crate::{Cost, MoneyFlowRow, PlayerState, Prop, Wallet, debit_rows};
+use af_catalog::{Catalog, Commodity};
 use af_proto::ids::{err, location, moneyflow};
 use af_proto::ShopCommodity;
+use af_proto::mail::{SHOP_ERR_COMMODITY_CANNOTPRESENT, SHOP_ERR_PRESENTPAYTYPE};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoughtCommodity {
@@ -41,64 +42,94 @@ pub struct ShopRules {
     pub allow_gifts: bool,
 }
 
-/// Plan and apply a purchase. On any rejection the state is left untouched.
-pub fn buy(state: &mut PlayerState, catalog: &Catalog, rules: &ShopRules, req: &BuyRequest<'_>, now: i64) -> BuyOutcome {
-    let reject = |result: u16, detail: String| BuyOutcome { result, bought: Vec::new(), cost: Cost::default(), moneyflow: Vec::new(), detail };
+pub struct QuotedCommodity<'a> {
+    pub commodity: &'a Commodity,
+    pub price_index: u16,
+    pub hours: i32,
+}
+
+pub struct BuyQuote<'a> {
+    pub lines: Vec<QuotedCommodity<'a>>,
+    pub cost: Cost,
+}
+
+impl BuyQuote<'_> {
+    /// Call after validation against the same wallet, under the zone lock.
+    pub fn debit(&self, wallet: &mut Wallet, now: i64) -> Vec<MoneyFlowRow> {
+        assert!(wallet.pay(self.cost));
+        let names: Vec<_> = self.lines.iter().map(|line| line.commodity.name.as_str()).filter(|name| !name.is_empty()).collect();
+        let ids: Vec<_> = self.lines.iter().map(|line| line.commodity.id).collect();
+        debit_rows(self.cost, *wallet, moneyflow::BUY, now, &names.join("; "), &ids)
+    }
+}
+
+/// Validate both purchase paths using the server catalog, including duration at PriceIndex.
+pub fn quote<'a>(catalog: &'a Catalog, wallet: Wallet, req: &BuyRequest<'_>, gift: bool) -> Result<BuyQuote<'a>, (u16, String)> {
     if req.commodities.is_empty() {
-        return reject(err::SHOP_SHOPCART_EMPTY, "empty cart".into());
-    }
-    let me = u64::from(state.uin);
-    if req.consignee != 0 && req.consignee != me && !rules.allow_gifts {
-        return reject(err::SHOP_FAIL, format!("gift to {} is not enabled", req.consignee));
-    }
-    if req.consignee != 0 && req.consignee != me {
-        return reject(err::SHOP_FAIL, "gifting is not implemented yet".into());
+        return Err((err::SHOP_SHOPCART_EMPTY, "empty cart".into()));
     }
     if req.convert_mp != 0 {
-        return reject(err::SHOP_PAYTYPE_INVALID, format!("ConvertMP={} is not implemented", req.convert_mp));
+        let code = if gift { SHOP_ERR_PRESENTPAYTYPE } else { err::SHOP_PAYTYPE_INVALID };
+        return Err((code, format!("ConvertMP={} is not implemented", req.convert_mp)));
     }
 
     let mut cost = Cost::default();
     let mut lines = Vec::with_capacity(req.commodities.len());
     for row in req.commodities {
         let Some(c) = catalog.commodity(row.commodity_id) else {
-            return reject(err::SHOP_COMMODITY_NOTEXIST, format!("commodity {} unknown", row.commodity_id));
+            return Err((err::SHOP_COMMODITY_NOTEXIST, format!("commodity {} unknown", row.commodity_id)));
         };
         if c.item_ids.is_empty() {
-            return reject(err::SHOP_COMMODITY_NOTEXIST, format!("commodity {} has no items", c.id));
+            return Err((err::SHOP_COMMODITY_NOTEXIST, format!("commodity {} has no items", c.id)));
+        }
+        // TGUI_ShopItemList.UpdateListData uses bGiveAndAskable[0] for the Give button.
+        if gift && !c.can_gift {
+            return Err((SHOP_ERR_COMMODITY_CANNOTPRESENT, format!("commodity {} is not giftable", c.id)));
         }
         let idx = usize::from(row.price_index);
         let (Some(price), Some(hours)) = (c.price(idx), c.period(idx)) else {
-            return reject(err::SHOP_COMMODITY_PERIODINVALID, format!("commodity {} has no price index {idx}", c.id));
+            return Err((err::SHOP_COMMODITY_PERIODINVALID, format!("commodity {} has no price index {idx}", c.id)));
         };
-        if req.pay_type != crate::renew::pay_type_for(c.currency) {
-            return reject(err::SHOP_PAYTYPE_INVALID, format!("commodity {} is sold in {:?}; pay type {}", c.id, c.currency, req.pay_type));
-        }
-        if row.voucher_id != 0 {
-            return reject(err::SHOP_PAYTYPE_INVALID, format!("voucher {} is not implemented", row.voucher_id));
+        // GfxMovie_ShopGiveSingle.OnConfrimGive takes PayTypeFun(commodity type), with
+        // zero conversion/discount. TGOnlineShopData.AnalysisBuyErrorCode handles 0x211.
+        if req.pay_type != crate::renew::pay_type_for(c.currency) || row.voucher_id != 0 {
+            let code = if gift { SHOP_ERR_PRESENTPAYTYPE } else { err::SHOP_PAYTYPE_INVALID };
+            return Err((code, format!("commodity {} is sold in {:?}; pay type {}, voucher {}", c.id, c.currency, req.pay_type, row.voucher_id)));
         }
         if cost.add(c.currency, price.max(0) as u32).is_none() {
-            return reject(err::SHOP_FAIL, "cart total overflow".into());
+            return Err((err::SHOP_FAIL, "cart total overflow".into()));
         }
-        lines.push((c, row.price_index, hours));
+        lines.push(QuotedCommodity { commodity: c, price_index: row.price_index, hours });
     }
-    if !state.wallet.can_pay(cost) {
-        return reject(err::SHOP_NOTENOUGHMONEY, format!("need TP {} GP {} MP {}", cost.tp, cost.gp, cost.mp));
+    if !wallet.can_pay(cost) {
+        return Err((err::SHOP_NOTENOUGHMONEY, format!("need TP {} GP {} MP {}", cost.tp, cost.gp, cost.mp)));
     }
+    Ok(BuyQuote { lines, cost })
+}
 
-    let mut bought = Vec::with_capacity(lines.len());
-    let mut snapshot = state.clone();
-    for (c, price_index, hours) in lines {
-        let props = build_commodity_props(&mut snapshot, catalog, rules.template_uin, &c.item_ids, hours, now);
-        snapshot.props.extend(props.iter().cloned());
-        bought.push(BoughtCommodity { commodity_id: c.id, price_index, name: c.name.clone(), props });
+/// Plan and apply a self-purchase. On any rejection the state is left untouched.
+pub fn buy(state: &mut PlayerState, catalog: &Catalog, rules: &ShopRules, req: &BuyRequest<'_>, now: i64) -> BuyOutcome {
+    let reject = |result: u16, detail: String| BuyOutcome { result, bought: Vec::new(), cost: Cost::default(), moneyflow: Vec::new(), detail };
+    if req.commodities.is_empty() {
+        return reject(err::SHOP_SHOPCART_EMPTY, "empty cart".into());
     }
-    snapshot.wallet.pay(cost);
-    *state = snapshot;
-    let names: Vec<&str> = bought.iter().map(|b| b.name.as_str()).filter(|n| !n.is_empty()).collect();
-    let ids: Vec<i32> = bought.iter().map(|b| b.commodity_id).collect();
-    let moneyflow = debit_rows(cost, state.wallet, moneyflow::BUY, now, &names.join("; "), &ids);
-    BuyOutcome { result: err::SHOP_SUCC, detail: format!("bought {} commodity(ies)", bought.len()), bought, cost, moneyflow }
+    if req.consignee != 0 && req.consignee != u64::from(state.uin) {
+        return reject(err::SHOP_FAIL, if rules.allow_gifts { "gift requires zone routing".into() } else { format!("gift to {} is not enabled", req.consignee) });
+    }
+    let quote = match quote(catalog, state.wallet, req, false) {
+        Ok(quote) => quote,
+        Err((result, detail)) => return reject(result, detail),
+    };
+
+    let mut bought = Vec::with_capacity(quote.lines.len());
+    for line in &quote.lines {
+        let c = line.commodity;
+        let props = build_commodity_props(state, catalog, rules.template_uin, &c.item_ids, line.hours, now);
+        state.props.extend(props.iter().cloned());
+        bought.push(BoughtCommodity { commodity_id: c.id, price_index: line.price_index, name: c.name.clone(), props });
+    }
+    let moneyflow = quote.debit(&mut state.wallet, now);
+    BuyOutcome { result: err::SHOP_SUCC, detail: format!("bought {} commodity(ies)", bought.len()), bought, cost: quote.cost, moneyflow }
 }
 
 /// Allocate every item of one commodity. A character root goes to storage and owns the bundle

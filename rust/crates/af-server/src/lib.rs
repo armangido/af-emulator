@@ -8,6 +8,7 @@ pub mod boot;
 pub mod clans;
 pub mod friends;
 pub mod lobby;
+pub mod mail;
 pub mod net;
 pub mod rooms;
 pub mod tickets;
@@ -56,6 +57,8 @@ pub struct ZoneService {
     pub online: std::collections::HashSet<u32>,
     /// Friend requests and room invites waiting for an answer.
     pub pending: friends::Pending,
+    /// Connected players whose profile has published their mailbox.
+    mail_ready: std::collections::HashSet<u32>,
 }
 
 fn system_now() -> i64 {
@@ -79,7 +82,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default() }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default() }
     }
 
     pub(crate) fn now(&self) -> i64 {
@@ -333,6 +336,10 @@ impl ZoneService {
             res.result = err::SHOP_FAIL;
             res.tp_balance = s.state.wallet.ap;
             return Ok(vec![res.frame()?]);
+        }
+        // TGOnlineShopData.OnBuyComplete treats GiveSingle/GiveCart as gifts.
+        if matches!(req.buy_type, af_proto::mail::EBUY_PRESENT_SINGLE | af_proto::mail::EBUY_PRESENT_CAR) {
+            return self.buy_gift(s, req, res);
         }
         let before = s.state.clone();
         let now = self.now();

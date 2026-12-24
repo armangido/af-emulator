@@ -1,11 +1,12 @@
 """Generate Rust TdrStruct code from a PH metalib.
 
-    python3 gen_tdr_structs.py proto_c2zn.tdr OUT.rs PREFIX [--extern NAME=rust::path ...] STRUCT...
+    python3 gen_tdr_structs.py proto_c2zn.tdr OUT.rs PREFIX [--extern NAME=rust::path ...] [--message NAME=ID_MACRO ...] STRUCT...
 
 Emits each named struct and every struct it nests, with field order, TDR types, capacities and
 refer links exactly as compiled, an `impl Message` for structs whose name matches an `ID_` macro,
 and `<PREFIX>_SPECS` / `<PREFIX>_MACROS` for `af_proto::verify`. `--extern` reuses a struct that
-already exists elsewhere in af-proto instead of emitting it again. Used for clan.rs and friend.rs.
+already exists elsewhere in af-proto instead of emitting it again. Use `--message` when a
+C2ZNPkgBody member uses a differently named ID macro.
 """
 import os, re, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -13,12 +14,14 @@ import tdrlib
 from tdrlib import B, SH, FS, NONE
 
 LIB, OUT, PREFIX = sys.argv[1], sys.argv[2], sys.argv[3]
-WANT, EXTERN = [], {}
+WANT, EXTERN, MESSAGE = [], {}, {}
 _args = sys.argv[4:]
 while _args:
     a = _args.pop(0)
     if a == '--extern':
         k, v = _args.pop(0).split('=', 1); EXTERN[k] = v
+    elif a == '--message':
+        k, v = _args.pop(0).split('=', 1); MESSAGE[k] = v
     else:
         WANT.append(a)
 L = tdrlib.Lib(LIB); d = L.d
@@ -149,8 +152,8 @@ for n in order:
             out.append(f'        let {fn} = {dec_one(f)};')
     out.append(f'        Ok(Self {{ {", ".join(names)} }})\n    }}\n}}\n')
     key = n.replace('_', '').upper()
-    if key in id_by_key:
-        mac, v = id_by_key[key]
+    if n in MESSAGE or key in id_by_key:
+        mac, v = (MESSAGE[n], ms[MESSAGE[n]]) if n in MESSAGE else id_by_key[key]
         out.append(f"impl Message for {n} {{ const CMD: u16 = {v:#06x}; const CMD_MACRO: &'static str = \"{mac}\"; }}\n")
         msgs.append((mac, v))
 out.append(f'pub const {PREFIX}_SPECS: &[Spec] = &[')
