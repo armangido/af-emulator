@@ -1,7 +1,7 @@
 //! `af-server` command line.
 //!
 //! * `af-server check [--config server.toml]` - verify the protocol against the game's
-//!   proto_c2zn.tdr, load the catalogs and open the database, then print what was found.
+//!   proto_c2zn.tdr and load the catalogs without opening the player database.
 //! * `af-server dry-run [--config server.toml]` - run a scripted equip / buy / repair /
 //!   extend / drop session for a fresh in-memory player against the real game catalogs.
 //! * `af-server serve [--config server.toml]` - run the VERSION, AUTH, DIR, ROLE and ZONE
@@ -11,7 +11,7 @@
 
 use af_proto::ids::{cmd, err, live, location, prop_op};
 use af_proto::*;
-use af_server::boot::{BootReport, boot};
+use af_server::boot::{BootError, BootReport, boot, inspect_game};
 use af_server::{ZoneService, ZoneSession};
 use af_store::Store;
 use af_tdr::frame::{AppFrame, ClientFrame};
@@ -38,6 +38,18 @@ fn main() -> ExitCode {
     }
     if sub == "account-create" {
         return account_create(&config, &positional);
+    }
+    if sub == "check" {
+        return match af_config::ServerToml::load(&config).map_err(BootError::from).and_then(|cfg| inspect_game(&cfg)) {
+            Ok((_, rep)) => {
+                print_report(&rep);
+                if rep.mismatches.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            }
+            Err(e) => {
+                eprintln!("af-server: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let (svc, rep) = match boot(&config) {
         Ok(v) => v,

@@ -216,7 +216,7 @@ pub struct FeaturesConfig {
     pub enable_renew: bool,
     /// Time extension (C2ZN_ReqPropAddAvaildPeriod, 0xA509).
     pub enable_add_period: bool,
-    /// Gifts to other players (Consignne != self). Off until gifting is implemented end to end.
+    /// Gifts to other players (Consignne != self). Off by default; parts are not yet confirmed in the client.
     pub enable_gifts: bool,
 }
 

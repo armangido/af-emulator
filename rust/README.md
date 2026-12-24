@@ -131,7 +131,7 @@ cargo run --release -p af-server -- serve   --config server.toml
 `APClient.dat` (the same `PRIVATE.PEM` the Python server uses). Logins check the `accounts` table;
 existing website registrations work unchanged.
 
-`check` verifies the protocol, loads both catalogs and opens the database. `dry-run` plays a
+`check` verifies the protocol and loads both catalogs without opening the player database. `dry-run` plays a
 scripted session for a fresh in-memory player: take off and re-equip the starter shotgun, switch
 backpacks, buy a GP durability weapon, wear it down, repair it, buy an MP time-limited weapon,
 extend it, then drop the first weapon.
@@ -247,3 +247,20 @@ and game-specific chat channels remain outside this implementation.
 
 1. Pass the room's map and players to the dedicated server, match results.
 2. Nickname change and the systems listed as not done above.
+
+## Mail and gifts
+
+Friend notes (A329/A32A) are saved in SQLite and published in the recipient's next
+lobby profile (AB02). AB04 marks selected mail as read and AB03 deletes it.
+The PH client enables friend notes at 50 intimacy. The current Rust friends service
+reports stored intimacy and has no gameplay path that increases it.
+
+Set `[features] enable_gifts = true` to enable catalog gifts for eligible friends.
+A505/A506 saves a paid gift, A007 publishes its history, A31D/A31E carries the
+optional note, and A507/A508 claims the item through the recipient's inventory.
+The catalog supplies the price, contents and duration. Restarting the zone preserves
+unclaimed gifts and unread notes. Each claim grants the items once.
+
+The exact native offline gift-blob format remains unverified. Unread present notes
+use A31E after the login mailbox and gift list. Gift demands, history trimming,
+system gifts and clan warehouse donations remain outside this implementation.

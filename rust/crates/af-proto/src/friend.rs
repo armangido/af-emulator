@@ -79,7 +79,7 @@ pub const FRIEND_ENUM_MACROS: &[(&str, i32)] = &[
     ("ID_C2ZN_REQ_FRIENDSTATUS", 0xa303),
 ];
 
-fn count_of(n: i64, field: &'static str, cap: usize) -> Result<usize> {
+pub(crate) fn count_of(n: i64, field: &'static str, cap: usize) -> Result<usize> {
     let n = usize::try_from(n).map_err(|_| TdrError::ArrayTooLong { field, count: 0, cap })?;
     if n > cap {
         return Err(TdrError::ArrayTooLong { field, count: n, cap });

@@ -46,7 +46,8 @@ enable_mall = true
 enable_renew = true
 # Extend time-limited items (C2ZN_ReqPropAddAvaildPeriod 0xA509).
 enable_add_period = true
-# Buying for another player. Off until gifting is implemented end to end.
+# Buying shop items for friends, and claiming them (mail and gifts). Off by default:
+# parts of it are not yet confirmed in the PH client (see rust/README.md, "Mail and gifts").
 enable_gifts = false
 
 [dedicated_server]
