@@ -140,8 +140,7 @@ impl ZoneService {
         .frame()?)
     }
 
-    /// A005 for this player. `with_role = false` sends CurRoleGID 0 (the client resolves the
-    /// role only after it has the A006 props, so the profile goes out twice around them).
+    /// A005 for this player. Only the preliminary nickname creation reply omits the role.
     pub fn player_info_frame(&self, s: &ZoneSession, with_role: bool) -> Result<AppFrame> {
         let w = s.state.wallet;
         let info = login::PlayerInfo {
@@ -172,7 +171,10 @@ impl ZoneService {
         self.social_achievements(c.uin)?;
         let mut notices = self.spending_achievements(c.uin)?;
         notices.extend(self.storage_achievement(&s.state)?);
-        let mut out = vec![self.player_info_frame(s, false)?];
+        // TGame 0x1d970a4 (Src.ullCurRoleGID), 0x1d96938..0x1d96bb8
+        // (PropInfo validates/resets the current role). Supply the saved GID
+        // before the final A006 can trigger a default selection. Timing inferred.
+        let mut out = vec![self.player_info_frame(s, true)?];
         let login_frames = self.login_frames(s)?;
         let n_props = login_frames.iter().take_while(|f| f.cmd == af_proto::ids::cmd::NTF_PLAYERPROPS).count();
         let mut rest = login_frames.into_iter();

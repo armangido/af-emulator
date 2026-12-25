@@ -103,6 +103,8 @@ impl TdrStruct for PropInfo {
 // ---------------------------------------------------------------- Prop operation (A008/A009/A00B)
 
 /// Shared body of `C2ZN_ReqPropOperation` and `ZN2C_NtfPropOperation`.
+/// TGame 0x14f5c06 reads location +18, subject +2, target +10 and operation +0.
+/// GfxMovie_AvatarRoom.OnEquipItem passes the owner first to the script native.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PropOperation {
     pub operation: i16,

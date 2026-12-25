@@ -61,9 +61,6 @@ Differences from the Python server that come from the binary data:
 * Shop failure codes are `0x02xx` (`SHOP_ERR_FAIL = 0x200`, `NOTENOUGHMONEY = 0x20C`, …). Python
   sends `0x82xx`.
 * `EUpdatePropertyType_BUY` is 2. Python sends 8, which is `ADDAVAILD` in the metalib.
-* `ID_ZN2C_NTF_PROPOPERATION` is `0xA00B`. Python sends the equip echo as `0xA00A`
-  (`UpdatePlayerProperty`). `inventory.prop_operation_notify = "legacy-a00a"` restores the old
-  behaviour for side-by-side live testing.
 * Weapon durability comes from `DurableMax` (e.g. M4A1 2160). Python stored 100.
 * `bCanUnequip = false` blocks take-off and `bDroppable = false` blocks drop.
 * Repair (`0xA50B`) and time extension (`0xA509`) are new; Python had neither.
@@ -87,18 +84,34 @@ Still inferred, to confirm in a live session:
   `GetCurrentRepairPriceValue` (encrypted `UTGame.u`); the native renew handlers in TGame.exe
   are obfuscated. The server charges `ceil(nRepairPrice × missing / DurableMax)`.
 * Whether the client needs the `A00A` follow-up after `A50C`/`A50A` (sent, with `OpType = MOD`).
-* `ResDropProp.AddGP` is sent as 0.
+* Drop settlement follows the GP preview in `GfxMovie_AvatarRoom.DropItem`.
 * A001 result `0x0401` for an account without a nickname. It is not a metalib macro. The Python
   server's live tests found that `GfxMovie_Loading`/`TGameAction_Login` routes it to the
   create-character screen. That routing lives in the script packages, which are encrypted in PH
   (no UE3 package tag; the `.int` files are encrypted too), and the native handler
   `UTGOnlineClient::HandleMessage_Response_Login` sits in TGame.exe's obfuscated `.xdat1`
   section, so neither could be read statically yet.
-* The login publish order (A005 without role, A006, A005 with role, A00A, FF13, only after FF05)
+* The login publish order (A005 with role, A006, A005 with role, A00A, FF13, only after FF05)
   and the first-character order (A003 and A005, A006 only after A146/A147). TGame.exe confirms
   native handlers for each of these messages (login, CheckNickName, CreateAccount,
   ChangeLoginRole, NtfPlayerInfo, ZoneHints, channel lists, online time, daily notice, season
   times), but not the order it needs them in.
+
+## PH equipment
+
+A008 selects a role or bag, equips a weapon, skill, appearance part or function item,
+or takes an item off. Storage has owner zero and keeps the item location. Login repairs
+older storage rows marked as bag 12. A005 carries the selected role and A006 carries
+each prop’s owner and location. The server keeps a role per camp and each bag’s loadout.
+A33C prompts an expiry check against server time. A363 handles the inventory drop button.
+
+TGame applies equipment in both A009 and A00B. The inferred default sends A009 once.
+Explicit `inventory.prop_operation_notify = "metalib"` also sends A00B for testing.
+The legacy A00A setting now behaves like `"none"` because A00A carries property updates.
+Failure mappings, expiry fallback order and profile timing still need client confirmation.
+The client checks character family for sockets. No independent sex or owned-skill rank
+check was found. To repeat the in-memory replay against installed item data, run
+`AF_EQUIP_CONFIG_DIR=/path/to/TGame/Config cargo test -p af-server tests::equip::`.
 
 ## Layout
 

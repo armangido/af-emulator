@@ -389,12 +389,12 @@ impl Default for PlayerConfig {
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum PropNotifyCmd {
-    /// `ID_ZN2C_NTF_PROPOPERATION` = 0xA00B, as compiled in proto_c2zn.tdr (default).
-    #[default]
+    /// Opt-in A00B replay for compatibility testing.
     Metalib,
-    /// 0xA00A, what the Python server sends today. Kept for side-by-side live testing.
-    LegacyA00a,
-    /// Send only the A009 response.
+    /// The A009 handler already applies the change. A00A is a different
+    /// structure, so accept the historical configuration without sending it.
+    #[default]
+    #[serde(alias = "legacy-a00a")]
     None,
 }
 
@@ -418,7 +418,7 @@ impl Default for InventoryConfig {
         Self {
             player_props_per_packet: 5,
             update_props_per_packet: 5,
-            prop_operation_notify: PropNotifyCmd::Metalib,
+            prop_operation_notify: PropNotifyCmd::None,
             starter_avail_hours: -1,
             expire_check_seconds: 60,
         }
@@ -592,7 +592,7 @@ mod tests {
     fn empty_file_gives_defaults() {
         let c = ServerToml::parse("").unwrap();
         assert_eq!(c.network.zone_port, 65006);
-        assert_eq!(c.inventory.prop_operation_notify, PropNotifyCmd::Metalib);
+        assert_eq!(c.inventory.prop_operation_notify, PropNotifyCmd::None);
         assert_eq!(c.game.verify_protocol, VerifyMode::Strict);
     }
 

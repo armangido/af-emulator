@@ -226,9 +226,9 @@ fn full_login_first_nickname_inventory_and_resume() {
     // Inventory over the real connection: take off the QBS09 from bag 1 slot 0.
     let qbs = (10001u64 << 32) | 4;
     send(&mut z, &zc, 19, &ReqPropOperation(PropOperation { operation: prop_op::TAKEOFF, subject_gid: qbs, target_gid: 0, location: location::BAG }));
-    let a = recv_apps(&mut z, &mut zc, 2);
+    let a = recv_apps(&mut z, &mut zc, 1);
+    assert_eq!(a.len(), 1);
     assert_eq!(ResPropOperation::from_bytes(&a[0].body).unwrap().result, err::ZONE_SUCC);
-    assert_eq!(a[1].cmd, cmd::NTF_PROPOPERATION);
 
     // Client restart: RELAY with the current transport key and its own identity.
     let mut hp = 10001u32.to_be_bytes().to_vec();

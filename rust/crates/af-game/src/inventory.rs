@@ -1,17 +1,11 @@
-//! Equip / take off / drop (`C2ZN_ReqPropOperation` 0xA008) and expiry.
-//!
-//! Rules are ported from the live-tested Python handlers (`_v111_apply_prop_operation`,
-//! `_v141_set_current_bag`, `_v173_apply_accessory_equip`, `_v143b_resolve_null_subject_unequip`,
-//! `_v140_expire_due_items`) with slot and permission data read from the game's item library
-//! instead of hard-coded item IDs:
-//!
-//! * the default slot comes from `RawItemDatas.Location`;
-//! * `bCanUnequip = false` blocks take-off, `bDroppable = false` blocks drop;
-//! * backpacks are Location 12 / MainShowType 2, characters Location 10/11,
-//!   accessories MainShowType 1 at character sockets 0/1/2/7.
+//! PH A008. Storage means null owner. A location is a socket within an
+//! owner, reused on the next equip (TGOnlinePlayerData.PlayerPropInfo).
+//! GfxMovie_AvatarRoom.OnEquipPropComplete handles PROPTYPEMISMATCH specially.
+//! Remaining failure selections, legacy recovery and expiry fallback are
+//! inferred from the corresponding metalib names and client preconditions.
 
 use crate::{GidSpace, PlayerState, Prop};
-use af_catalog::Catalog;
+use af_catalog::{Bind, Catalog, Item};
 use af_proto::PropOperation;
 use af_proto::ids::{err, live::ROOT_OWNER, location, prop_op};
 
@@ -28,14 +22,11 @@ pub struct OpOutcome {
 }
 
 impl OpOutcome {
-    fn ok(effective: PropOperation, action: impl Into<String>) -> Self {
-        Self { result: err::ZONE_SUCC, effective, action: action.into(), changed: true }
+    fn ok(effective: PropOperation, changed: bool, action: impl Into<String>) -> Self {
+        Self { result: err::ZONE_SUCC, effective, action: action.into(), changed }
     }
-    fn ack(effective: PropOperation, action: impl Into<String>) -> Self {
-        Self { result: err::ZONE_SUCC, effective, action: action.into(), changed: false }
-    }
-    fn fail(effective: PropOperation, action: impl Into<String>) -> Self {
-        Self { result: err::ZONE_FAIL, effective, action: action.into(), changed: false }
+    fn fail(effective: PropOperation, result: u16, action: impl Into<String>) -> Self {
+        Self { result, effective, action: action.into(), changed: false }
     }
 }
 
@@ -49,16 +40,8 @@ impl<'a> Inventory<'a> {
         Self { state, catalog }
     }
 
-    fn catalog_slot(&self, item_id: i32) -> i32 {
-        self.catalog.item(item_id).map_or(-1, |i| i.location)
-    }
-
     pub fn bag_gids(&self) -> Vec<u64> {
         self.state.props.iter().filter(|p| self.catalog.is_bag(p.item_id)).map(|p| p.gid).collect()
-    }
-
-    fn role_gids(&self) -> Vec<u64> {
-        self.state.props.iter().filter(|p| self.catalog.is_role(p.item_id)).map(|p| p.gid).collect()
     }
 
     /// Current backpack: persisted choice, else the single mounted bag, else the lowest GID.
@@ -93,214 +76,273 @@ impl<'a> Inventory<'a> {
                 changes += 1;
             }
         }
-        if chosen != 0 {
-            self.state.current_bag_gid = chosen;
-        }
+        self.state.current_bag_gid = chosen;
         changes
     }
 
+    // TGame TakeOffProp 0x153fd13 clears only OwnerPropId. The next equip
+    // reads LocationInOwner again, including on previously displaced roles.
     fn to_storage(p: &mut Prop) {
         p.owner_gid = 0;
-        p.location = location::BAG;
     }
 
-    /// Apply one prop operation. `op` must already be in canonical GIDs.
-    pub fn apply(&mut self, op: PropOperation) -> OpOutcome {
-        match op.operation {
-            prop_op::EQUIP => self.equip(op),
-            prop_op::TAKEOFF => self.takeoff(op),
-            prop_op::DROP => self.drop_prop(op),
-            other => OpOutcome::fail(op, format!("unknown operation {other}")),
+    /// Repair rows written by older releases before publishing A006. Keep both
+    /// camps mounted, with exactly one current GID for A005. Fallback preference
+    /// after expiry is inferred (mounted role first, then lowest owned GID).
+    pub fn normalize(&mut self) {
+        self.set_current_bag(None);
+        let current = self
+            .state
+            .props
+            .iter()
+            .filter(|p| self.catalog.is_role(p.item_id))
+            .min_by_key(|p| (p.gid != self.state.current_role_gid, p.owner_gid != ROOT_OWNER, p.gid))
+            .map_or(0, |p| p.gid);
+        self.state.current_role_gid = current;
+        let mut mounts = std::collections::HashMap::new();
+        for p in &mut self.state.props {
+            let Some(item) = self.catalog.item(p.item_id) else { continue };
+            if p.location == location::BAG || item.bind() == Some(Bind::Role) {
+                p.location = item.slot();
+            }
+            // The previous MainShowType test misclassified FIT_Badge as a
+            // socket. GetCharInfo checks IsEquipedToRoot for this item.
+            if p.gid == current || (item.bind() == Some(Bind::Function) && item.slot() == location::BADGE && !p.in_storage()) {
+                p.owner_gid = ROOT_OWNER;
+            }
+            if p.owner_gid != 0 && p.location != location::NULL && item.bind() != Some(Bind::Skill) {
+                // Older servers left default hair and the selected socket mounted
+                // together. Prefer the selected non-default on a collision.
+                let rank = (p.gid == current, !item.default_item, p.gid);
+                let best = mounts.entry((p.owner_gid, p.location)).or_insert(rank);
+                *best = (*best).max(rank);
+            }
         }
-    }
-
-    fn equip(&mut self, op: PropOperation) -> OpOutcome {
-        let Some(subject) = self.state.prop(op.subject_gid).cloned() else {
-            if op.subject_gid == 0
-                && let Some(out) = self.null_subject_unequip(op)
+        for p in &mut self.state.props {
+            if let Some(&(_, _, gid)) = mounts.get(&(p.owner_gid, p.location))
+                && gid != p.gid
+                && self.catalog.item(p.item_id).is_some_and(|i| i.bind() != Some(Bind::Skill))
             {
-                return out;
-            }
-            // Python acknowledges unknown GIDs without changing anything.
-            return OpOutcome::ack(op, "subject GID not owned (ACK only)");
-        };
-        let item_id = subject.item_id;
-
-        // Character accessories mount on a character root, not in a backpack.
-        if let Some(slot) = self.catalog.accessory_slot(item_id)
-            && !self.catalog.is_bag(item_id)
-        {
-            return self.equip_accessory(op, &subject, slot);
-        }
-
-        // Characters: one per role slot, mounted at the literal root owner.
-        if let Some(slot) = self.catalog.role_slot(item_id) {
-            for p in self.state.props.iter_mut() {
-                if p.gid != subject.gid && self.catalog.role_slot(p.item_id) == Some(slot) && p.owner_gid != 0 && p.location == slot {
-                    Self::to_storage(p);
-                }
-            }
-            let p = self.state.prop_mut(subject.gid).expect("subject exists");
-            p.owner_gid = ROOT_OWNER;
-            p.location = slot;
-            self.state.current_role_gid = subject.gid;
-            let eff = PropOperation { target_gid: ROOT_OWNER, location: slot, ..op };
-            return OpOutcome::ok(eff, format!("role equip gid={:#018x} item={item_id} slot={slot:#04x}", subject.gid));
-        }
-
-        // Backpack selection is exclusive.
-        if self.catalog.is_bag(item_id) {
-            let changes = self.set_current_bag(Some(subject.gid));
-            let eff = PropOperation { target_gid: ROOT_OWNER, location: location::BAG, ..op };
-            return OpOutcome::ok(eff, format!("bag select current={:#018x} changes={changes}", subject.gid));
-        }
-
-        // Ordinary equipment into a backpack.
-        let bags = self.bag_gids();
-        let owner = if bags.contains(&op.target_gid) {
-            op.target_gid
-        } else if op.target_gid == 0 || op.target_gid == self.state.current_role_gid {
-            self.current_bag()
-        } else {
-            op.target_gid
-        };
-        let mut loc = op.location;
-        let catalog_slot = self.catalog_slot(item_id);
-        if loc == location::BAG
-            && (0..=i32::from(i8::MAX)).contains(&catalog_slot)
-            && !matches!(catalog_slot as i8, location::ROLE1 | location::ROLE2 | location::BAG)
-        {
-            // A generic "put in bag" request goes to the item's own socket.
-            loc = catalog_slot as i8;
-        }
-        if loc != location::BAG {
-            for p in self.state.props.iter_mut() {
-                if p.gid != subject.gid && p.owner_gid == owner && p.location == loc {
-                    Self::to_storage(p);
-                }
+                Self::to_storage(p);
             }
         }
-        let p = self.state.prop_mut(subject.gid).expect("subject exists");
-        p.owner_gid = owner;
-        p.location = loc;
-        let eff = PropOperation { target_gid: owner, location: loc, ..op };
-        OpOutcome::ok(eff, format!("equip item={item_id} owner={owner:#018x} req_loc={:#04x} stored_loc={loc:#04x}", op.location))
     }
 
-    fn equip_accessory(&mut self, op: PropOperation, subject: &Prop, slot: i8) -> OpOutcome {
-        let roles = self.role_gids();
-        let owner = if roles.contains(&op.target_gid) { op.target_gid } else { self.state.current_role_gid };
-        if !roles.contains(&owner) {
-            let eff = PropOperation { target_gid: subject.owner_gid, location: subject.location, ..op };
-            return OpOutcome::ack(eff, "accessory equip ignored: no owned character");
-        }
-        let subject_is_part = self.is_bundle_part(subject);
-        let parts: Vec<bool> = self.state.props.iter().map(|p| self.is_bundle_part(p)).collect();
-        for (p, is_part) in self.state.props.iter_mut().zip(parts) {
-            if p.gid == subject.gid || p.owner_gid != owner || p.location != slot {
-                continue;
-            }
-            // Bundled appearance parts stay; only standalone accessories replace each other.
-            if subject_is_part || is_part {
-                continue;
-            }
-            Self::to_storage(p);
-        }
-        let p = self.state.prop_mut(subject.gid).expect("subject exists");
-        p.owner_gid = owner;
-        p.location = slot;
-        let eff = PropOperation { target_gid: owner, location: slot, ..op };
-        OpOutcome::ok(eff, format!("accessory equip item={} character={owner:#018x} slot={slot:#04x}", subject.item_id))
-    }
-
-    /// A character's own bundled appearance part (catalog commodity bundle, no durability).
-    fn is_bundle_part(&self, p: &Prop) -> bool {
-        p.durability_max == 0
-            && self.state.prop(p.owner_gid).is_some_and(|owner| self.catalog.is_role(owner.item_id))
-            && self.catalog.commodities.values().any(|c| {
-                c.item_ids.contains(&p.item_id) && c.item_ids.iter().any(|i| self.catalog.is_role(*i))
+    /// Canonical GIDs. Check expiry here too, between periodic server sweeps.
+    pub fn apply(&mut self, op: PropOperation, now: i64) -> OpOutcome {
+        let mut op = op;
+        // TGUI_BagContent.OnTakeOffWeapon requests a default melee replacement.
+        // Inferred fallback for a missing default (empty QueryPropInfo yields zero).
+        if op.operation == prop_op::EQUIP
+            && op.subject_gid == 0
+            && op.location == location::MAIN
+            && self.valid_target(op.target_gid, Bind::Package, now)
+            && let Some(melee) = self.state.props.iter().find(|p| {
+                p.owner_gid == op.target_gid
+                    && p.location == location::NEAR
+                    && self.catalog.item(p.item_id).is_some_and(|i| i.bind() == Some(Bind::Weapon))
             })
+        {
+            op = PropOperation { operation: prop_op::TAKEOFF, subject_gid: melee.gid, target_gid: 0, location: location::NEAR };
+        }
+
+        let Some(subject) = self.state.prop(op.subject_gid).filter(|p| !p.is_expired(now)) else {
+            return OpOutcome::fail(op, err::ZONE_FAIL_BADPROPGID, "unknown or expired prop");
+        };
+        let Some(item) = self.catalog.item(subject.item_id) else {
+            return OpOutcome::fail(op, err::ZONE_FAIL_PROPTYPEMISMATCH, "missing item");
+        };
+        match op.operation {
+            prop_op::EQUIP => self.equip(op, item, now),
+            prop_op::TAKEOFF => {
+                if !item.can_unequip || matches!(item.bind(), Some(Bind::Package | Bind::Role)) {
+                    return OpOutcome::fail(op, err::ZONE_FAIL_CANNOTTAKEOFF, "takeoff forbidden");
+                }
+                let was_mounted = !subject.in_storage();
+                Self::to_storage(self.state.prop_mut(op.subject_gid).unwrap());
+                OpOutcome::ok(op, was_mounted, "takeoff")
+            }
+            prop_op::DROP => {
+                // TGUI_ItemList.UpdateItemDataInfo hides Remove on mounted items.
+                if !subject.in_storage() || !item.droppable || matches!(item.bind(), Some(Bind::Package | Bind::Role)) {
+                    return OpOutcome::fail(op, err::ZONE_FAIL_PROPCANNOTDROP, "drop forbidden");
+                }
+                self.remove_tree(&[op.subject_gid]);
+                OpOutcome::ok(op, true, "drop")
+            }
+            _ => OpOutcome::fail(op, err::ZONE_FAIL_PARAM_ERROR, "unknown operation"),
+        }
     }
 
-    /// Stock PH sends the melee/side-arm "Remove" click as EQUIP(subject=0, target=bag, loc=slot).
-    fn null_subject_unequip(&mut self, op: PropOperation) -> Option<OpOutcome> {
-        let bag = op.target_gid;
-        if !self.bag_gids().contains(&bag) {
-            return None;
-        }
-        let slot = match op.location {
-            location::MAIN => location::NEAR, // live capture: melee remove arrives as loc 0
-            l @ (location::ASSIST | location::NEAR | location::ARMET) => l,
-            _ => return None,
-        };
-        let pick = |legacy: bool| {
-            self.state
-                .props
-                .iter()
-                .filter(|p| p.owner_gid == bag && self.catalog_slot(p.item_id) == i32::from(slot))
-                .filter(|p| if legacy { p.location == location::BAG } else { p.location == slot })
-                .map(|p| p.gid)
-                .min()
-        };
-        let gid = pick(false).or_else(|| pick(true))?;
-        let p = self.state.prop_mut(gid)?;
-        Self::to_storage(p);
-        let eff = PropOperation { operation: prop_op::TAKEOFF, subject_gid: gid, target_gid: 0, location: location::BAG };
-        Some(OpOutcome::ok(eff, format!("null-subject remove -> takeoff gid={gid:#018x} slot={slot:#04x}")))
+    fn valid_target(&self, gid: u64, kind: Bind, now: i64) -> bool {
+        self.state
+            .prop(gid)
+            .is_some_and(|p| !p.is_expired(now) && self.catalog.item(p.item_id).and_then(Item::bind) == Some(kind))
     }
 
-    fn takeoff(&mut self, op: PropOperation) -> OpOutcome {
-        let Some(item_id) = self.state.prop(op.subject_gid).map(|p| p.item_id) else {
-            return OpOutcome::ack(op, "subject GID not owned (ACK only)");
-        };
-        if self.catalog.item(item_id).is_some_and(|i| !i.can_unequip) {
-            let p = self.state.prop(op.subject_gid).expect("exists");
-            let eff = PropOperation { target_gid: p.owner_gid, location: p.location, ..op };
-            return OpOutcome::fail(eff, format!("takeoff refused: item {item_id} has bCanUnequip=false"));
-        }
-        let p = self.state.prop_mut(op.subject_gid).expect("exists");
-        Self::to_storage(p);
-        let eff = PropOperation { target_gid: 0, location: location::BAG, ..op };
-        OpOutcome::ok(eff, "takeoff -> storage")
+    // TGAvatarChar_Data.GetCharInfo tests ownership of FIT_SkillGrid (5) and
+    // FIT_BagExtended (7), including unmounted items (TGResManager.EFunctionItemType).
+    fn has_extension(&self, subtype: u8, now: i64) -> bool {
+        self.state.props.iter().any(|p| {
+            !p.is_expired(now)
+                && self.catalog.item(p.item_id).is_some_and(|i| i.bind() == Some(Bind::Function) && i.subtype() == Some(subtype))
+        })
     }
 
-    fn drop_prop(&mut self, op: PropOperation) -> OpOutcome {
-        let Some(item_id) = self.state.prop(op.subject_gid).map(|p| p.item_id) else {
-            return OpOutcome::ack(op, "subject GID not owned (ACK only)");
-        };
-        if self.catalog.is_role(item_id) || self.catalog.is_bag(item_id) {
-            return OpOutcome::fail(op, "drop refused for character/backpack root");
+    fn equip(&mut self, mut op: PropOperation, item: &Item, now: i64) -> OpOutcome {
+        let mismatch = || OpOutcome::fail(op, err::ZONE_FAIL_PROPTYPEMISMATCH, "owner or location mismatch");
+        let owner = op.target_gid;
+        let slot = item.slot();
+        let kind = item.bind();
+        // Compatibility with old storage rows (12 for the roles in run 9).
+        // A role must never occupy the bag mount, even on such a request.
+        let legacy = op.location == location::BAG;
+        let mut destination = slot;
+        match kind {
+            // GfxMovie_Avatar.OnAvatarChangeRole, TGame 0x154d1e0:
+            // same camp displaces current, opposite camp keeps the other role.
+            Some(Bind::Role) => {
+                if owner != ROOT_OWNER || !self.catalog.is_role(item.id) {
+                    return OpOutcome::fail(op, err::ZONE_FAIL_INVALID_ROLE, "invalid role mount");
+                }
+                if !legacy && op.location != slot {
+                    return mismatch();
+                }
+            }
+            // GfxMovie_BagList.OnChangeBag sends literal owner 1.
+            Some(Bind::Package) => {
+                if owner != ROOT_OWNER || !self.catalog.is_bag(item.id) || op.location != slot {
+                    return mismatch();
+                }
+            }
+            // GfxMovie_AvatarRoom.OnEquipItem / TGOnlineShopData.IsEquipCommodity.
+            Some(Bind::Skin | Bind::Socket) => {
+                if !self.valid_target(owner, Bind::Role, now) || op.location != slot {
+                    return mismatch();
+                }
+                let role = self.state.prop(owner).unwrap();
+                if item.family().is_none() || item.family() != self.catalog.item(role.item_id).and_then(Item::subtype) {
+                    return mismatch();
+                }
+            }
+            Some(Bind::Function) => {
+                // TGResManager.EFunctionItemType. Clip extensions have
+                // bCanUnequip and NULL location, so several can coexist.
+                // OnEquipItem routes use-only items through separate requests.
+                if owner != ROOT_OWNER || (slot < 0 && !item.can_unequip) || op.location != slot {
+                    return mismatch();
+                }
+            }
+            Some(Bind::Weapon) => {
+                if !self.valid_target(owner, Bind::Package, now) {
+                    return mismatch();
+                }
+                if (3..=5).contains(&slot) {
+                    // OnGetThrowWeaponLocation and EquipCommodityToBag use 3
+                    // without extension, else reuse the same kind or first free.
+                    destination = self.throw_slot(owner, item, now);
+                    if op.location != destination {
+                        return mismatch();
+                    }
+                } else if !(0..=2).contains(&slot) || (!legacy && op.location != slot) {
+                    return mismatch();
+                }
+            }
+            Some(Bind::Skill) => {
+                if !self.valid_target(owner, Bind::Package, now) || op.location != slot {
+                    return mismatch();
+                }
+                // OnEquipSkill checks grid budget. UpdateSkillListByBag shows
+                // EquipLevel for unowned skills only (including chest unlocks).
+                let used: u32 = self
+                    .state
+                    .props
+                    .iter()
+                    .filter(|p| p.owner_gid == owner && p.gid != op.subject_gid && !p.is_expired(now))
+                    .filter_map(|p| self.catalog.item(p.item_id))
+                    .filter(|i| i.bind() == Some(Bind::Skill))
+                    .map(|i| u32::from(i.grid_cost()))
+                    .sum();
+                if used + u32::from(item.grid_cost()) > 3 + u32::from(self.has_extension(5, now)) {
+                    return OpOutcome::fail(op, err::ZONE_FAIL_SKILLGRIDLIMIT, "skill grid full");
+                }
+            }
+            _ => return mismatch(),
         }
-        if self.catalog.item(item_id).is_some_and(|i| !i.droppable) {
-            return OpOutcome::fail(op, format!("drop refused: item {item_id} has bDroppable=false"));
+        op.location = destination;
+        // EquipWithProp 0x154d039..0x154d178 clears every matching
+        // (owner,location) except 0xff. Skill path 0x153fbc0 skips eviction.
+        let mut changed = false;
+        if destination != location::NULL && kind != Some(Bind::Skill) {
+            for p in &mut self.state.props {
+                if p.owner_gid == owner && p.location == destination && p.gid != op.subject_gid {
+                    Self::to_storage(p);
+                    changed = true;
+                }
+            }
         }
-        let removed = self.remove_tree(&[op.subject_gid]);
-        OpOutcome::ok(op, format!("drop removed {} prop(s)", removed.len()))
+        let p = self.state.prop_mut(op.subject_gid).unwrap();
+        changed |= (p.owner_gid, p.location) != (owner, destination);
+        (p.owner_gid, p.location) = (owner, destination);
+        if kind == Some(Bind::Role) {
+            changed |= self.state.current_role_gid != op.subject_gid;
+            self.state.current_role_gid = op.subject_gid;
+        } else if kind == Some(Bind::Package) {
+            changed |= self.state.current_bag_gid != op.subject_gid;
+            self.state.current_bag_gid = op.subject_gid;
+        }
+        OpOutcome::ok(op, changed, format!("equip item={} slot={destination}", item.id))
     }
 
-    /// Remove props and everything they own, after detaching backpack contents to storage.
+    fn throw_slot(&self, bag: u64, item: &Item, now: i64) -> i8 {
+        if !self.has_extension(7, now) {
+            return 3;
+        }
+        let mut free = [true; 3];
+        for p in &self.state.props {
+            if p.owner_gid != bag || !(3..=5).contains(&p.location) || p.is_expired(now) {
+                continue;
+            }
+            if self.catalog.item(p.item_id).is_some_and(|i| i.location == item.location) {
+                return p.location;
+            }
+            free[(p.location - 3) as usize] = false;
+        }
+        free.iter().position(|&f| f).map_or(3, |i| 3 + i as i8)
+    }
+
+    /// Backpack contents and independent sockets outlive their owner (inferred).
+    /// Skin and default socket children belong to the character bundle.
     pub fn remove_tree(&mut self, roots: &[u64]) -> Vec<Prop> {
-        let bags: Vec<u64> = roots.iter().copied().filter(|g| self.state.prop(*g).is_some_and(|p| self.catalog.is_bag(p.item_id))).collect();
-        for p in self.state.props.iter_mut() {
-            if bags.contains(&p.owner_gid) && !roots.contains(&p.gid) {
+        for p in &mut self.state.props {
+            if roots.contains(&p.owner_gid)
+                && !roots.contains(&p.gid)
+                && !self
+                    .catalog
+                    .item(p.item_id)
+                    .is_some_and(|i| i.bind() == Some(Bind::Skin) || (i.bind() == Some(Bind::Socket) && i.default_item))
+            {
                 Self::to_storage(p);
             }
         }
         let mut gone: Vec<u64> = roots.to_vec();
         loop {
-            let more: Vec<u64> =
-                self.state.props.iter().filter(|p| gone.contains(&p.owner_gid) && !gone.contains(&p.gid) && p.gid != 0).map(|p| p.gid).collect();
+            let more: Vec<u64> = self
+                .state
+                .props
+                .iter()
+                .filter(|p| gone.contains(&p.owner_gid) && !gone.contains(&p.gid) && p.gid != 0)
+                .map(|p| p.gid)
+                .collect();
             if more.is_empty() {
                 break;
             }
             gone.extend(more);
         }
-        let (removed, kept): (Vec<Prop>, Vec<Prop>) = std::mem::take(&mut self.state.props).into_iter().partition(|p| gone.contains(&p.gid));
+        let (removed, kept): (Vec<Prop>, Vec<Prop>) =
+            std::mem::take(&mut self.state.props).into_iter().partition(|p| gone.contains(&p.gid));
         self.state.props = kept;
-        if gone.contains(&self.state.current_role_gid) {
-            self.state.current_role_gid = self.role_gids().into_iter().min().unwrap_or(0);
-        }
-        self.set_current_bag(Some(self.state.current_bag_gid));
+        self.normalize();
         removed
     }
 
@@ -311,6 +353,23 @@ impl<'a> Inventory<'a> {
             return Vec::new();
         }
         self.remove_tree(&due)
+    }
+}
+
+/// GfxMovie_AvatarRoom.DropItem rounds the GP preview up.
+/// TGUI_ItemList.UpdateItemDataInfo skips timed items.
+/// TGOnlineLocalPlayerData.GetCurrentRepairPriceValue returns zero for free repair.
+pub fn drop_gp(p: &Prop, item: &Item) -> u32 {
+    if item.repair_type == 0 || item.repair_price <= 0 {
+        return 0;
+    }
+    let price = item.repair_price as f32;
+    match item.consume_type {
+        0 => (0.25 * price).ceil() as u32,
+        2 if p.durability_max > 0 => {
+            (p.durability.clamp(0, p.durability_max) as f32 * 0.25 / p.durability_max as f32 * price).ceil() as u32
+        }
+        _ => 0,
     }
 }
 
@@ -334,8 +393,8 @@ pub(crate) mod tests {
 
     pub fn catalog() -> Catalog {
         let items = b"\
-RawItemDatas=(nItemID = 100600,Location = 10,MainShowType = 1,bCanUnequip = false)\n\
-RawItemDatas=(nItemID = 100601,Location = 10,MainShowType = 1,bCanUnequip = false)\n\
+RawItemDatas=(nItemID = 100600,ResID1=1905262592,ResID2=65536,Location = 10,MainShowType = 1,bCanUnequip = false)\n\
+RawItemDatas=(nItemID = 100458,ResID1=1901068288,ResID2=65536,Location = 10,MainShowType = 1,bCanUnequip = false)\n\
 RawItemDatas=(nItemID = 100026,Location = 12,MainShowType = 2,bCanUnequip = false)\n\
 RawItemDatas=(nItemID = 100063,Location = 12,MainShowType = 2,bCanUnequip = false)\n\
 RawItemDatas=(nItemID = 100497,Location = 0,MainShowType = 0,RepairType = 1,nRepairPrice = 200482,bCanUnequip = true,bDroppable = false)\n\
@@ -346,22 +405,24 @@ RawItemDatas=(nItemID = 100058,Location = 2,MainShowType = 0,bCanUnequip = true)
 RawItemDatas=(nItemID = 100010,Location = 3,MainShowType = 0,bCanUnequip = true)\n\
 RawItemDatas=(nItemID = 300121,Location = -1)\n\
 RawItemDatas=(nItemID = 300122,Location = -1)\n\
-RawItemDatas=(nItemID = 100602,Location = 0,MainShowType = 1,bCanUnequip = true)\n\
-RawItemDatas=(nItemID = 100017,Location = 0,MainShowType = 1,bCanUnequip = true)\n\
-RawItemDatas=(nItemID = 100049,Location = 8,MainShowType = 2)\n";
+RawItemDatas=(nItemID = 100602,ResID1=268435456,ResID2=1639441,bDefaultItem=true,Location = 0,MainShowType = 1,bCanUnequip = true)\n\
+RawItemDatas=(nItemID = 100609,ResID1=268435456,ResID2=1638721,Location = 0,MainShowType = 1,bCanUnequip = true)\n\
+RawItemDatas=(nItemID = 100049,ResID1=1677721600,ResID2=131073,Location = -1,MainShowType = 3)\n";
         let comms = b"\
 RawCommodityDatas=(nCommodityID=200001, sItemName=\"M4A1\", sCommodityType=\"GP\", nPriceArray=(18750), nAvailPreiodArray=(-1), nItemIDArray=(100001))\n\
 RawCommodityDatas=(nCommodityID=200002, sItemName=\"AK47-R\", sCommodityType=\"MP\", nPriceArray=(750,1500,4500), nAvailPreiodArray=(72,168,720), nItemIDArray=(100002))\n\
 RawCommodityDatas=(nCommodityID=200482, sItemName=\"QBS09\", sCommodityType=\"TP\", nPriceArray=(5,9), nAvailPreiodArray=(24,168), nItemIDArray=(100497))\n\
 RawCommodityDatas=(nCommodityID=200593, sItemName=\"Sofia\", sCommodityType=\"TP\", nPriceArray=(100), nAvailPreiodArray=(-1), nItemIDArray=(100600,300121,300122,100602))\n\
-RawCommodityDatas=(nCommodityID=200594, sItemName=\"Claire\", sCommodityType=\"TP\", nPriceArray=(100), nAvailPreiodArray=(168), nItemIDArray=(100601))\n\
+RawCommodityDatas=(nCommodityID=200594, sItemName=\"Phantom\", sCommodityType=\"TP\", nPriceArray=(100), nAvailPreiodArray=(168), nItemIDArray=(100458))\n\
 RawCommodityDatas=(nCommodityID=200063, sItemName=\"Backpack 2\", sCommodityType=\"GP\", nPriceArray=(500), nAvailPreiodArray=(-1), nItemIDArray=(100063))\n\
-RawCommodityDatas=(nCommodityID=200075, sItemName=\"Goggles\", sCommodityType=\"TP\", nPriceArray=(10), nAvailPreiodArray=(168), nItemIDArray=(100017))\n";
+RawCommodityDatas=(nCommodityID=200075, sItemName=\"Goggles\", sCommodityType=\"TP\", nPriceArray=(10), nAvailPreiodArray=(168), nItemIDArray=(100609))\n";
         Catalog::from_plaintext(items, comms).unwrap()
     }
 
     pub fn player(cat: &Catalog) -> PlayerState {
-        starter::new_player(T, T, Wallet { ap: 1000, gp: 100_000, mp: 10_000 }, -1, 1_000, |i| cat.item(i).map_or(0, |x| x.durable_max))
+        starter::new_player(T, T, Wallet { ap: 1000, gp: 100_000, mp: 10_000 }, -1, 1_000, |i| {
+            cat.item(i).map_or(0, |x| x.durable_max)
+        })
     }
 
     fn op(operation: i16, subject: u64, target: u64, loc: i8) -> PropOperation {
@@ -375,10 +436,10 @@ RawCommodityDatas=(nCommodityID=200075, sItemName=\"Goggles\", sCommodityType=\"
         let primary = starter_gid(T, 4);
         let bag1 = starter_gid(T, 2);
         let mut inv = Inventory::new(&mut st, &cat);
-        let out = inv.apply(op(prop_op::TAKEOFF, primary, 0, 0));
+        let out = inv.apply(op(prop_op::TAKEOFF, primary, 0, 0), 1000);
         assert_eq!(out.result, err::ZONE_SUCC);
         assert!(inv.state.prop(primary).unwrap().in_storage());
-        let out = inv.apply(op(prop_op::EQUIP, primary, bag1, location::BAG));
+        let out = inv.apply(op(prop_op::EQUIP, primary, bag1, location::BAG), 1000);
         assert_eq!((out.effective.target_gid, out.effective.location), (bag1, location::MAIN));
         let p = inv.state.prop(primary).unwrap();
         assert_eq!((p.owner_gid, p.location), (bag1, location::MAIN));
@@ -389,9 +450,21 @@ RawCommodityDatas=(nCommodityID=200075, sItemName=\"Goggles\", sCommodityType=\"
         let cat = catalog();
         let mut st = player(&cat);
         let bag1 = starter_gid(T, 2);
-        st.props.push(Prop { gid: starter_gid(T, 0x100), item_id: 100001, owner_gid: 0, location: location::BAG, durability: 2160, durability_max: 2160, avail_hours: -1, validity: -1, gain_type: 1, obtained_at: 0, expires_at: 0 });
+        st.props.push(Prop {
+            gid: starter_gid(T, 0x100),
+            item_id: 100001,
+            owner_gid: 0,
+            location: location::BAG,
+            durability: 2160,
+            durability_max: 2160,
+            avail_hours: -1,
+            validity: -1,
+            gain_type: 1,
+            obtained_at: 0,
+            expires_at: 0,
+        });
         let mut inv = Inventory::new(&mut st, &cat);
-        inv.apply(op(prop_op::EQUIP, starter_gid(T, 0x100), bag1, location::BAG));
+        inv.apply(op(prop_op::EQUIP, starter_gid(T, 0x100), bag1, location::BAG), 1000);
         assert!(inv.state.prop(starter_gid(T, 4)).unwrap().in_storage());
         assert_eq!(inv.state.prop(starter_gid(T, 0x100)).unwrap().location, location::MAIN);
     }
@@ -402,7 +475,7 @@ RawCommodityDatas=(nCommodityID=200075, sItemName=\"Goggles\", sCommodityType=\"
         let mut st = player(&cat);
         let (bag1, bag2) = (starter_gid(T, 2), starter_gid(T, 3));
         let mut inv = Inventory::new(&mut st, &cat);
-        let out = inv.apply(op(prop_op::EQUIP, bag2, ROOT_OWNER, location::BAG));
+        let out = inv.apply(op(prop_op::EQUIP, bag2, ROOT_OWNER, location::BAG), 1000);
         assert_eq!(out.effective.target_gid, ROOT_OWNER);
         assert_eq!(inv.state.prop(bag2).unwrap().owner_gid, ROOT_OWNER);
         assert_eq!(inv.state.prop(bag1).unwrap().owner_gid, 0);
@@ -415,13 +488,25 @@ RawCommodityDatas=(nCommodityID=200075, sItemName=\"Goggles\", sCommodityType=\"
     fn role_equip_replaces_role_in_same_slot() {
         let cat = catalog();
         let mut st = player(&cat);
-        let claire = starter_gid(T, 0x100);
-        st.props.push(Prop { gid: claire, item_id: 100601, owner_gid: 0, location: location::BAG, durability: 0, durability_max: 0, avail_hours: -1, validity: -1, gain_type: 1, obtained_at: 0, expires_at: 0 });
+        let phantom = starter_gid(T, 0x100);
+        st.props.push(Prop {
+            gid: phantom,
+            item_id: 100458,
+            owner_gid: 0,
+            location: location::BAG,
+            durability: 0,
+            durability_max: 0,
+            avail_hours: -1,
+            validity: -1,
+            gain_type: 1,
+            obtained_at: 0,
+            expires_at: 0,
+        });
         let mut inv = Inventory::new(&mut st, &cat);
-        let out = inv.apply(op(prop_op::EQUIP, claire, 0, location::BAG));
+        let out = inv.apply(op(prop_op::EQUIP, phantom, ROOT_OWNER, location::BAG), 1000);
         assert_eq!((out.effective.target_gid, out.effective.location), (ROOT_OWNER, location::ROLE1));
         assert!(inv.state.prop(starter_gid(T, 1)).unwrap().in_storage());
-        assert_eq!(inv.state.current_role_gid, claire);
+        assert_eq!(inv.state.current_role_gid, phantom);
     }
 
     #[test]
@@ -429,10 +514,10 @@ RawCommodityDatas=(nCommodityID=200075, sItemName=\"Goggles\", sCommodityType=\"
         let cat = catalog();
         let mut st = player(&cat);
         let mut inv = Inventory::new(&mut st, &cat);
-        assert_eq!(inv.apply(op(prop_op::TAKEOFF, starter_gid(T, 1), 0, 0)).result, err::ZONE_FAIL);
-        assert_eq!(inv.apply(op(prop_op::DROP, starter_gid(T, 2), 0, 0)).result, err::ZONE_FAIL);
+        assert_eq!(inv.apply(op(prop_op::TAKEOFF, starter_gid(T, 1), 0, 0), 1000).result, err::ZONE_FAIL_CANNOTTAKEOFF);
+        assert_eq!(inv.apply(op(prop_op::DROP, starter_gid(T, 2), 0, 0), 1000).result, err::ZONE_FAIL_PROPCANNOTDROP);
         // QBS09 is bDroppable=false in the item library.
-        assert_eq!(inv.apply(op(prop_op::DROP, starter_gid(T, 4), 0, 0)).result, err::ZONE_FAIL);
+        assert_eq!(inv.apply(op(prop_op::DROP, starter_gid(T, 4), 0, 0), 1000).result, err::ZONE_FAIL_PROPCANNOTDROP);
     }
 
     #[test]
@@ -441,23 +526,34 @@ RawCommodityDatas=(nCommodityID=200075, sItemName=\"Goggles\", sCommodityType=\"
         let mut st = player(&cat);
         let bag1 = starter_gid(T, 2);
         let mut inv = Inventory::new(&mut st, &cat);
-        let out = inv.apply(op(prop_op::EQUIP, 0, bag1, location::MAIN));
+        let out = inv.apply(op(prop_op::EQUIP, 0, bag1, location::MAIN), 1000);
         assert_eq!(out.effective.operation, prop_op::TAKEOFF);
         assert_eq!(out.effective.subject_gid, starter_gid(T, 6));
         assert!(inv.state.prop(starter_gid(T, 6)).unwrap().in_storage());
     }
 
     #[test]
-    fn standalone_accessory_replaces_only_standalone_accessory() {
+    fn socket_displaces_default_hair() {
         let cat = catalog();
         let mut st = player(&cat);
         let goggles = starter_gid(T, 0x100);
-        st.props.push(Prop { gid: goggles, item_id: 100017, owner_gid: 0, location: location::BAG, durability: 0, durability_max: 0, avail_hours: -1, validity: -1, gain_type: 1, obtained_at: 0, expires_at: 0 });
+        st.props.push(Prop {
+            gid: goggles,
+            item_id: 100609,
+            owner_gid: 0,
+            location: location::BAG,
+            durability: 0,
+            durability_max: 0,
+            avail_hours: -1,
+            validity: -1,
+            gain_type: 1,
+            obtained_at: 0,
+            expires_at: 0,
+        });
         let mut inv = Inventory::new(&mut st, &cat);
-        let out = inv.apply(op(prop_op::EQUIP, goggles, 0, location::BAG));
+        let out = inv.apply(op(prop_op::EQUIP, goggles, starter_gid(T, 1), 0), 1000);
         assert_eq!((out.effective.target_gid, out.effective.location), (starter_gid(T, 1), 0));
-        // Sofia's bundled hair (same socket 0) stays mounted.
-        assert_eq!(inv.state.prop(starter_gid(T, 10)).unwrap().owner_gid, starter_gid(T, 1));
+        assert!(inv.state.prop(starter_gid(T, 10)).unwrap().in_storage());
     }
 
     #[test]
@@ -466,7 +562,19 @@ RawCommodityDatas=(nCommodityID=200075, sItemName=\"Goggles\", sCommodityType=\"
         let mut st = player(&cat);
         let bag2 = starter_gid(T, 3);
         let gun = starter_gid(T, 0x100);
-        st.props.push(Prop { gid: gun, item_id: 100001, owner_gid: bag2, location: 0, durability: 1, durability_max: 2160, avail_hours: -1, validity: -1, gain_type: 1, obtained_at: 0, expires_at: 0 });
+        st.props.push(Prop {
+            gid: gun,
+            item_id: 100001,
+            owner_gid: bag2,
+            location: 0,
+            durability: 1,
+            durability_max: 2160,
+            avail_hours: -1,
+            validity: -1,
+            gain_type: 1,
+            obtained_at: 0,
+            expires_at: 0,
+        });
         st.prop_mut(bag2).unwrap().expires_at = 500;
         let mut inv = Inventory::new(&mut st, &cat);
         let removed = inv.expire(1_000);
