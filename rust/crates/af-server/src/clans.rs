@@ -15,6 +15,8 @@
 //! * in `ZN2C_NtfRefreshPlayer`, PlayerInfoA is the player the change is about, PlayerInfoB the one
 //!   who made it.
 
+pub mod extra;
+
 use std::collections::HashSet;
 
 use af_proto::clan::*;
@@ -97,6 +99,7 @@ impl ZoneService {
             role: m.role,
             last_login_date: TdrDateTime::from_unix_utc(if self.online.contains(&m.uin) { now } else { m.joined_at }),
             join_clan_time: TdrDateTime::from_unix_utc(m.joined_at),
+            muzzled: u8::from(m.muzzled),
             prestige_level: 1,
             ..Default::default()
         }
@@ -107,13 +110,14 @@ impl ZoneService {
     }
 
     fn detailed(&self, c: &Clan) -> Result<ClanDetailedInfo> {
+        let [packed_icn, packed_frm, packed_bkg] = self.packed_badges(c.id)?;
         Ok(ClanDetailedInfo {
             clanid: c.id,
             clan_name: c.name.clone(),
             max_members: c.max_members,
-            packed_icn: -1,
-            packed_bkg: -1,
-            packed_frm: -1,
+            packed_icn,
+            packed_bkg,
+            packed_frm,
             clan_record: record(),
             introduction: c.introduction.clone(),
             recruit_type: c.recruit_type,
@@ -125,15 +129,16 @@ impl ZoneService {
     }
 
     fn common(&self, c: &Clan) -> Result<ClanCommonInfo> {
+        let [packed_icn, packed_frm, packed_bkg] = self.packed_badges(c.id)?;
         Ok(ClanCommonInfo {
             clan_id: c.id,
             clan_name: c.name.clone(),
             captain_id: u64::from(c.captain_uin),
             max_members: c.max_members,
             cur_members: self.store.clan_member_count(c.id)?,
-            packed_icn: -1,
-            packed_bkg: -1,
-            packed_frm: -1,
+            packed_icn,
+            packed_bkg,
+            packed_frm,
             clan_record: record(),
             recruit_type: c.recruit_type,
             level_limit: c.level_limit,
@@ -167,6 +172,7 @@ impl ZoneService {
             nickname: c.session.as_ref().and_then(|s| s.state.nickname.clone()).unwrap_or_default(),
             role: clan_role::PLAYER,
             joined_at: self.now(),
+            muzzled: false,
         }
     }
 
@@ -191,12 +197,11 @@ impl ZoneService {
                         captain_uin: uin,
                         max_members: NEW_CLAN_MAX_MEMBERS,
                         recruit_type: recruit_type::CHECK,
-                        safe_code: r.safe_code,
                         certified_mail: r.certified_mail,
                         created_at: now,
                         ..Default::default()
                     };
-                    match self.store.create_clan(&clan, clan_role::CAPTAIN)? {
+                    match self.store.create_clan_with_code(&clan, clan_role::CAPTAIN, &r.safe_code)? {
                         Some(id) => {
                             eprintln!("[af-server] B001 uin={uin} created clan {id} {name:?}");
                             clan_err::SUCC
@@ -423,7 +428,7 @@ impl ZoneService {
                 let r: C2ZN_ReqInviteJoin = decode(body)?;
                 let who = uin32(r.invited_uin);
                 let error_code = match mine {
-                    Some((id, role)) if is_manager(role) => {
+                    Some((id, role)) if extra::can_recruit(role) => {
                         if !self.online.contains(&who) {
                             clan_err::INVITE_NO_ONLINE
                         } else if self.store.clan_of(who)?.is_some() {
@@ -538,8 +543,7 @@ impl ZoneService {
                 let who = uin32(r.receiver_uin);
                 let error_code = match mine {
                     Some((id, clan_role::CAPTAIN)) => {
-                        let clan = self.store.clan(id)?.expect("member's clan");
-                        if !clan.safe_code.is_empty() && clan.safe_code != r.safe_code {
+                        if !self.store.clan_code_matches(id, &r.safe_code)? {
                             clan_err::SAFECODE_ERROR
                         } else if let Some(t) = self.member_of(id, who)?.filter(|t| t.uin != uin) {
                             self.store.set_clan_role(who, clan_role::CAPTAIN)?;
@@ -599,8 +603,7 @@ impl ZoneService {
                 let r: C2ZN_ReqDismissClan = decode(body)?;
                 let error_code = match mine {
                     Some((id, clan_role::CAPTAIN)) => {
-                        let clan = self.store.clan(id)?.expect("member's clan");
-                        if !clan.safe_code.is_empty() && clan.safe_code != r.safe_code {
+                        if !self.store.clan_code_matches(id, &r.safe_code)? {
                             clan_err::SAFECODE_ERROR
                         } else {
                             let me = self.member_of(id, uin)?.unwrap_or_else(|| self.me(c));
@@ -645,18 +648,26 @@ impl ZoneService {
                 Ok(vec![ZN2C_ResClanGroupList { result, clan_id, ..Default::default() }.frame()?])
             }
             C2ZN_ReqClanBadge::CMD => {
-                // No badge props yet: nothing owned, nothing packed.
-                Ok(vec![ZN2C_NtfClanBadgeProps { ntf_type: 0, count: 0, badge_prop_list: Vec::new(), packed_icn: -1, packed_frm: -1, packed_bkg: -1 }.frame()?])
+                let _: C2ZN_ReqClanBadge = decode(body)?;
+                Ok(vec![self.badge_frame(mine.map_or(0, |m| m.0), false)?])
             }
             C2ZN_ReqClanBadgeList::CMD => {
                 let r: C2ZN_ReqClanBadgeList = decode(body)?;
-                let uins: Vec<u64> = r.uin_list.iter().take(usize::from(r.count)).copied().collect();
-                let n = uins.len();
-                Ok(vec![ZN2C_ResClanBadgeList { count: n as u8, uin_list: uins, icn_id_list: vec![-1; n], frm_id_list: vec![-1; n], bkg_id_list: vec![-1; n] }.frame()?])
+                let mut reply = ZN2C_ResClanBadgeList { count: r.count, uin_list: r.uin_list, ..Default::default() };
+                for &u in &reply.uin_list {
+                    let [icon, frame, background] = match self.store.clan_of(uin32(u))? {
+                        Some((id, _)) => self.packed_badges(id)?,
+                        None => [-1; 3],
+                    };
+                    reply.icn_id_list.push(icon);
+                    reply.frm_id_list.push(frame);
+                    reply.bkg_id_list.push(background);
+                }
+                Ok(vec![reply.frame()?])
             }
             C2ZN_ReqClanMsg::CMD => {
-                let result = if mine.is_some() { clan_err::SUCC } else { clan_err::NO_CLAN };
-                Ok(vec![ZN2C_ResClanMsg { result, msg: ClanMsg { max_count: 100, ..Default::default() } }.frame()?])
+                let _: C2ZN_ReqClanMsg = decode(body)?;
+                Ok(vec![self.board_frame(mine.map(|m| m.0))?])
             }
             C2ZN_ReqClanNews::CMD => {
                 let result = if mine.is_some() { clan_err::SUCC } else { clan_err::NO_CLAN };
@@ -680,13 +691,13 @@ impl ZoneService {
 mod tests {
     use super::*;
 
-    fn svc() -> ZoneService {
+    pub(super) fn svc() -> ZoneService {
         let cfg = af_config::ServerToml::parse("[game]\nverify_protocol = \"off\"\n").unwrap();
         let catalog = af_catalog::Catalog::from_plaintext(crate::tests::ITEMS, crate::tests::COMMS).unwrap();
         ZoneService::new(cfg, catalog, af_store::Store::in_memory().unwrap())
     }
 
-    fn player(z: &mut ZoneService, uin: u32, nick: &str) -> Client {
+    pub(super) fn player(z: &mut ZoneService, uin: u32, nick: &str) -> Client {
         let mut c = Client::new(uin);
         z.ensure_session(&mut c).unwrap();
         assert!(z.store.claim_nickname(uin, nick).unwrap());
@@ -695,17 +706,17 @@ mod tests {
         c
     }
 
-    fn send<M: Message>(z: &mut ZoneService, c: &mut Client, m: &M) -> Vec<AppFrame> {
+    pub(super) fn send<M: Message>(z: &mut ZoneService, c: &mut Client, m: &M) -> Vec<AppFrame> {
         let req = ClientFrame { seq: 1, frame: m.frame().unwrap() };
         z.handle_client(c, &req).unwrap()
     }
 
-    fn one<T: TdrStruct>(f: &[AppFrame]) -> T {
+    pub(super) fn one<T: TdrStruct>(f: &[AppFrame]) -> T {
         assert_eq!(f.len(), 1, "{:?}", f.iter().map(|f| f.cmd).collect::<Vec<_>>());
         T::from_bytes(&f[0].body).unwrap()
     }
 
-    fn create(z: &mut ZoneService, c: &mut Client, name: &str) -> u64 {
+    pub(super) fn create(z: &mut ZoneService, c: &mut Client, name: &str) -> u64 {
         let r: ZN2C_ResCreateClan = one(&send(z, c, &C2ZN_ReqCreateClan { uin: u64::from(c.uin), clan_name: name.into(), ..Default::default() }));
         assert_eq!(r.result, clan_err::SUCC);
         z.store.clan_of(c.uin).unwrap().unwrap().0

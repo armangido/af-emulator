@@ -34,11 +34,12 @@ pub struct Client {
     /// A001 was sent and the profile publish waits for FF05.
     pub awaiting_ff05: bool,
     pub first_nickname: FirstNickname,
+    pub(crate) last_clan_notice: Option<(u64, u32, String)>,
 }
 
 impl Client {
     pub fn new(uin: u32) -> Self {
-        Self { uin, session: None, awaiting_ff05: false, first_nickname: FirstNickname::No }
+        Self { uin, session: None, awaiting_ff05: false, first_nickname: FirstNickname::No, last_clan_notice: None }
     }
 }
 
@@ -248,6 +249,7 @@ impl ZoneService {
             lcmd::REQ_DAILYNOTICERSC => Ok(vec![login::ResDailyNoticeRsc.frame()?]),
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
+            other if crate::clans::extra::EXTRA_HANDLED.contains(&other) => self.handle_clan_extra(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             _ => {

@@ -19,9 +19,33 @@ impl Report {
     }
 }
 
+const ZONE_SPECS: &[&[Spec]] = &[
+    ALL_SPECS,
+    crate::login::LOGIN_SPECS,
+    crate::room::ROOM_SPECS,
+    crate::clan::CLAN_SPECS,
+    crate::clan::CLAN2_SPECS,
+    crate::clan_extra::EXTRA_SPECS,
+    crate::friend::FRIEND_SPECS,
+];
+const ZONE_MACROS: &[&[(&str, i32)]] = &[
+    MACROS,
+    crate::login::LOGIN_MACROS,
+    crate::room::ROOM_MACROS,
+    crate::clan::CLAN_MACROS,
+    crate::clan::CLAN2_MACROS,
+    crate::clan::CLAN_CONFIRM_MACROS,
+    crate::clan::CLAN_ENUM_MACROS,
+    crate::clan_extra::EXTRA_MACROS,
+    crate::clan_extra::EXTRA_ENUM_MACROS,
+    crate::clan_extra::UPDATE_MACROS,
+    crate::friend::FRIEND_MACROS,
+    crate::friend::FRIEND_ENUM_MACROS,
+];
+
 /// Zone protocol (`proto_c2zn.tdr`): inventory, shop and login messages.
 pub fn verify_against(lib: &Metalib) -> Report {
-    verify_sets(lib, &[ALL_SPECS, crate::login::LOGIN_SPECS, crate::room::ROOM_SPECS, crate::clan::CLAN_SPECS, crate::clan::CLAN2_SPECS, crate::friend::FRIEND_SPECS], &[MACROS, crate::login::LOGIN_MACROS, crate::room::ROOM_MACROS, crate::clan::CLAN_MACROS, crate::clan::CLAN2_MACROS, crate::clan::CLAN_CONFIRM_MACROS, crate::clan::CLAN_ENUM_MACROS, crate::friend::FRIEND_MACROS, crate::friend::FRIEND_ENUM_MACROS])
+    verify_sets(lib, ZONE_SPECS, ZONE_MACROS)
 }
 
 /// Zone-list protocol (`proto_c2geo.tdr`).
@@ -153,10 +177,10 @@ mod tests {
     /// which proves the verifier and the synthetic writer agree on the record geometry.
     #[test]
     fn specs_verify_against_their_own_synthetic_metalib() {
-        let lib = synth(&[ALL_SPECS, crate::login::LOGIN_SPECS, crate::room::ROOM_SPECS, crate::clan::CLAN_SPECS, crate::clan::CLAN2_SPECS, crate::friend::FRIEND_SPECS], &[MACROS, crate::login::LOGIN_MACROS, crate::room::ROOM_MACROS, crate::clan::CLAN_MACROS, crate::clan::CLAN2_MACROS, crate::clan::CLAN_CONFIRM_MACROS, crate::clan::CLAN_ENUM_MACROS, crate::friend::FRIEND_MACROS, crate::friend::FRIEND_ENUM_MACROS]);
+        let lib = synth(ZONE_SPECS, ZONE_MACROS);
         let rep = verify_against(&lib);
         assert!(rep.ok(), "{:#?}", rep.problems);
-        assert_eq!(rep.structs_checked, ALL_SPECS.len() + crate::login::LOGIN_SPECS.len() + crate::room::ROOM_SPECS.len() + crate::clan::CLAN_SPECS.len() + crate::clan::CLAN2_SPECS.len() + crate::friend::FRIEND_SPECS.len());
+        assert_eq!(rep.structs_checked, ZONE_SPECS.iter().map(|s| s.len()).sum::<usize>());
         let geo = synth(&[crate::geo::GEO_SPECS], &[crate::geo::GEO_MACROS]);
         let rep = verify_geo_against(&geo);
         assert!(rep.ok(), "{:#?}", rep.problems);

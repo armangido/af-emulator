@@ -58,7 +58,6 @@ pub struct Clan {
     pub recruit_time: i64,
     pub introduction: String,
     pub post: String,
-    pub safe_code: String,
     pub certified_mail: String,
     pub created_at: i64,
     /// Unix time a dismissal was requested, 0 when none is pending.
@@ -71,6 +70,7 @@ pub struct ClanMember {
     pub nickname: String,
     pub role: u8,
     pub joined_at: i64,
+    pub muzzled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub struct ClanRequest {
     pub at: i64,
 }
 
-const CLAN_COLS: &str = "id, name, captain_uin, max_members, recruit_type, level_limit, recruit_msg, recruit_time, introduction, post, safe_code, certified_mail, created_at, dismiss_at";
+const CLAN_COLS: &str = "id, name, captain_uin, max_members, recruit_type, level_limit, recruit_msg, recruit_time, introduction, post, certified_mail, created_at, dismiss_at";
 
 fn clan_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Clan> {
     Ok(Clan {
@@ -97,10 +97,9 @@ fn clan_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Clan> {
         recruit_time: r.get(7)?,
         introduction: r.get(8)?,
         post: r.get(9)?,
-        safe_code: r.get(10)?,
-        certified_mail: r.get(11)?,
-        created_at: r.get(12)?,
-        dismiss_at: r.get(13)?,
+        certified_mail: r.get(10)?,
+        created_at: r.get(11)?,
+        dismiss_at: r.get(12)?,
     })
 }
 
@@ -108,6 +107,10 @@ impl Store {
     /// Create a clan with `captain` as its only member. `None` when the name is taken or the
     /// captain is already in a clan.
     pub fn create_clan(&mut self, clan: &Clan, captain_role: u8) -> Result<Option<u64>> {
+        self.create_clan_with_code(clan, captain_role, "")
+    }
+
+    pub fn create_clan_with_code(&mut self, clan: &Clan, captain_role: u8, code: &str) -> Result<Option<u64>> {
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let in_clan: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM rs_clan_member WHERE uin = ?)", [clan.captain_uin], |r| r.get(0))?;
         let taken: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM rs_clan WHERE name = ?)", [&clan.name], |r| r.get(0))?;
@@ -127,7 +130,7 @@ impl Store {
                 clan.recruit_time,
                 clan.introduction,
                 clan.post,
-                clan.safe_code,
+                crate::clan_extra::verifier(code)?,
                 clan.certified_mail,
                 clan.created_at
             ],
@@ -164,11 +167,11 @@ impl Store {
 
     pub fn clan_members(&self, clan_id: u64) -> Result<Vec<ClanMember>> {
         let mut stmt = self.conn.prepare(
-            "SELECT m.uin, COALESCE(p.nickname, ''), m.role, m.joined_at FROM rs_clan_member m
+            "SELECT m.uin, COALESCE(p.nickname, ''), m.role, m.joined_at, EXISTS(SELECT 1 FROM rs_clan_mute WHERE uin=m.uin) FROM rs_clan_member m
              LEFT JOIN player_profiles p ON p.uin = m.uin WHERE m.clan_id = ? ORDER BY m.role, m.joined_at",
         )?;
         let rows = stmt
-            .query_map([clan_id as i64], |r| Ok(ClanMember { uin: r.get(0)?, nickname: r.get(1)?, role: r.get(2)?, joined_at: r.get(3)? }))?
+            .query_map([clan_id as i64], |r| Ok(ClanMember { uin: r.get(0)?, nickname: r.get(1)?, role: r.get(2)?, joined_at: r.get(3)?, muzzled: r.get(4)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -221,7 +224,7 @@ impl Store {
     pub fn update_clan(&mut self, c: &Clan) -> Result<()> {
         let n = self.conn.execute(
             "UPDATE rs_clan SET max_members = ?1, recruit_type = ?2, level_limit = ?3, recruit_msg = ?4, recruit_time = ?5,
-             introduction = ?6, post = ?7, safe_code = ?8, certified_mail = ?9, dismiss_at = ?10 WHERE id = ?11",
+             introduction = ?6, post = ?7, certified_mail = ?8, dismiss_at = ?9 WHERE id = ?10",
             params![
                 c.max_members,
                 c.recruit_type,
@@ -230,7 +233,6 @@ impl Store {
                 c.recruit_time,
                 c.introduction,
                 c.post,
-                c.safe_code,
                 c.certified_mail,
                 c.dismiss_at,
                 c.id as i64
