@@ -288,7 +288,7 @@ impl Store {
         if saved != 1 {
             return Ok(false);
         }
-        Self::insert_moneyflow(&tx, uin, flow, &now)?;
+        Self::save_flow(&tx, uin, flow, &now)?;
         tx.commit()?;
         Ok(true)
     }

@@ -29,6 +29,145 @@ pub struct ServerToml {
     pub inventory: InventoryConfig,
     pub shop: ShopConfig,
     pub logging: LoggingConfig,
+    pub web: WebConfig,
+    /// Main channels and their sub-channels, in the order the channel list shows them.
+    /// Empty = one main channel with two sub-channels (see [`ServerToml::main_channels`]).
+    pub channels: Vec<MainChannelConfig>,
+}
+
+/// `MainChnlType` values from `proto_c2zn.tdr` (`MainChnl_*`), the same numbers as the
+/// client's `MainChannelTypeEnum`. The client itself keeps players out of `rookie`, `master`
+/// and `expert` by rank, out of `clan` without a clan, and shows `bio` only in the Bio world.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MainChannelType {
+    Rookie,
+    #[default]
+    Normal,
+    Master,
+    Clan,
+    Expert,
+    Bio,
+}
+
+impl MainChannelType {
+    pub fn wire(self) -> u16 {
+        match self {
+            Self::Rookie => 1,
+            Self::Normal => 2,
+            Self::Master => 3,
+            Self::Clan => 4,
+            Self::Expert => 5,
+            Self::Bio => 0x10,
+        }
+    }
+}
+
+/// One `[[channels]]` entry: a main channel and its sub-channels.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MainChannelConfig {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: MainChannelType,
+    /// Players allowed in each sub-channel.
+    pub sub_capacity: u32,
+    /// Sub-channel names, in order. At most 16.
+    pub sub_channels: Vec<String>,
+}
+
+impl Default for MainChannelConfig {
+    fn default() -> Self {
+        Self { name: "Local Channel".into(), kind: MainChannelType::Normal, sub_capacity: 100, sub_channels: vec!["Channel 1".into(), "Channel 2".into()] }
+    }
+}
+
+/// A main channel with its IDs filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainChannel {
+    /// 1, 2, ... in config order.
+    pub id: u16,
+    pub name: String,
+    pub kind: MainChannelType,
+    pub sub_capacity: u32,
+    /// (sub-channel ID, name). Sub-channel IDs are unique across all main channels, because the
+    /// client looks a sub-channel up by its ID alone (`QuerySubChannelInfo(SubChannelId)`).
+    pub subs: Vec<(u32, String)>,
+}
+
+/// Who may open a part of the web site, judged by the visitor's address.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WebAccess {
+    /// Only this computer (127.0.0.1 / ::1). Default.
+    #[default]
+    Local,
+    /// This computer and private network addresses (10.x, 172.16-31.x, 192.168.x, link-local).
+    Lan,
+    /// Anyone who can reach the port, including the internet.
+    Any,
+}
+
+/// The built-in web site: player registration and the admin panel (`af-server serve`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfig {
+    pub enabled: bool,
+    pub port: u16,
+    /// The registration page (create a game account).
+    pub registration: bool,
+    pub registration_access: WebAccess,
+    /// Accounts one address may register per hour.
+    pub registrations_per_ip_per_hour: u32,
+    /// The admin panel is off while no admin password is set.
+    pub admin_access: WebAccess,
+    pub admin_password: String,
+    /// File with the admin password in its first line; wins over `admin_password`.
+    pub admin_password_file: Option<PathBuf>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            port: 8080,
+            registration: true,
+            registration_access: WebAccess::Local,
+            registrations_per_ip_per_hour: 3,
+            admin_access: WebAccess::Local,
+            admin_password: String::new(),
+            admin_password_file: None,
+        }
+    }
+}
+
+impl WebConfig {
+    /// Listen on every network card only when some part of the site is open beyond this PC.
+    pub fn bind(&self) -> std::net::IpAddr {
+        let local = self.registration_access == WebAccess::Local && self.admin_access == WebAccess::Local;
+        if local { Ipv4Addr::LOCALHOST.into() } else { Ipv4Addr::UNSPECIFIED.into() }
+    }
+
+    /// The admin password from `admin_password_file` or `admin_password`; `None` = panel off.
+    pub fn admin_password(&self) -> Result<Option<String>, ConfigError> {
+        let pw = match &self.admin_password_file {
+            Some(path) => std::fs::read_to_string(path)
+                .map_err(|source| ConfigError::Read { path: path.clone(), source })?
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            None => self.admin_password.clone(),
+        };
+        if pw.is_empty() {
+            return Ok(None);
+        }
+        if pw.chars().count() < 10 {
+            return Err(ConfigError::Invalid { key: "web.admin_password", reason: "must be at least 10 characters".into() });
+        }
+        Ok(Some(pw))
+    }
 }
 
 /// How strictly the protocol layouts are checked against the game's own `proto_c2zn.tdr`.
@@ -140,7 +279,7 @@ pub struct FeaturesConfig {
     pub enable_renew: bool,
     /// Time extension (C2ZN_ReqPropAddAvaildPeriod, 0xA509).
     pub enable_add_period: bool,
-    /// Gifts to other players (Consignne != self). Off until gifting is implemented end to end.
+    /// Gifts to other players (Consignne != self). Off by default; parts are not yet confirmed in the client.
     pub enable_gifts: bool,
 }
 
@@ -250,12 +389,12 @@ impl Default for PlayerConfig {
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum PropNotifyCmd {
-    /// `ID_ZN2C_NTF_PROPOPERATION` = 0xA00B, as compiled in proto_c2zn.tdr (default).
-    #[default]
+    /// Opt-in A00B replay for compatibility testing.
     Metalib,
-    /// 0xA00A, what the Python server sends today. Kept for side-by-side live testing.
-    LegacyA00a,
-    /// Send only the A009 response.
+    /// The A009 handler already applies the change. A00A is a different
+    /// structure, so accept the historical configuration without sending it.
+    #[default]
+    #[serde(alias = "legacy-a00a")]
     None,
 }
 
@@ -279,7 +418,7 @@ impl Default for InventoryConfig {
         Self {
             player_props_per_packet: 5,
             update_props_per_packet: 5,
-            prop_operation_notify: PropNotifyCmd::Metalib,
+            prop_operation_notify: PropNotifyCmd::None,
             starter_avail_hours: -1,
             expire_check_seconds: 60,
         }
@@ -333,7 +472,55 @@ impl ServerToml {
         Ok(cfg)
     }
 
+    /// The configured channels with IDs, or the default (one "Local Channel" with two sub-channels).
+    pub fn main_channels(&self) -> Vec<MainChannel> {
+        let configured;
+        let list = if self.channels.is_empty() {
+            configured = vec![MainChannelConfig::default()];
+            &configured
+        } else {
+            &self.channels
+        };
+        let mut next_sub = 1u32;
+        list.iter()
+            .enumerate()
+            .map(|(i, c)| MainChannel {
+                id: i as u16 + 1,
+                name: c.name.clone(),
+                kind: c.kind,
+                sub_capacity: c.sub_capacity,
+                subs: c
+                    .sub_channels
+                    .iter()
+                    .map(|n| {
+                        next_sub += 1;
+                        (next_sub - 1, n.clone())
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
+        // ZoneChannelListInfo.Zones holds 5 entries (one per main channel), ZoneChannelInfo.Channels 16,
+        // and names are string[32] (31 bytes and the terminator).
+        if self.channels.len() > 5 {
+            return Err(ConfigError::Invalid { key: "channels", reason: "at most 5 main channels (ZoneChannelListInfo.Zones[5])".into() });
+        }
+        for c in &self.channels {
+            if c.name.is_empty() || c.name.len() > 31 {
+                return Err(ConfigError::Invalid { key: "channels.name", reason: format!("{:?}: 1 to 31 bytes", c.name) });
+            }
+            if c.sub_channels.is_empty() || c.sub_channels.len() > 16 {
+                return Err(ConfigError::Invalid { key: "channels.sub_channels", reason: format!("{}: 1 to 16 sub-channels", c.name) });
+            }
+            if let Some(n) = c.sub_channels.iter().find(|n| n.is_empty() || n.len() > 31) {
+                return Err(ConfigError::Invalid { key: "channels.sub_channels", reason: format!("{n:?}: 1 to 31 bytes") });
+            }
+            if c.sub_capacity == 0 {
+                return Err(ConfigError::Invalid { key: "channels.sub_capacity", reason: "must be at least 1".into() });
+            }
+        }
         let inv = &self.inventory;
         if !(1..=5).contains(&inv.player_props_per_packet) {
             return Err(ConfigError::Invalid { key: "inventory.player_props_per_packet", reason: "must be 1..=5 (PropInfo[5])".into() });
@@ -343,6 +530,12 @@ impl ServerToml {
         }
         if self.player.template_uin < 10001 {
             return Err(ConfigError::Invalid { key: "player.template_uin", reason: "UINs start at 10001".into() });
+        }
+        if self.web.enabled && self.web.port == 0 {
+            return Err(ConfigError::Invalid { key: "web.port", reason: "must not be 0".into() });
+        }
+        if self.web.admin_password_file.is_none() && !self.web.admin_password.is_empty() && self.web.admin_password.chars().count() < 10 {
+            return Err(ConfigError::Invalid { key: "web.admin_password", reason: "must be at least 10 characters".into() });
         }
         if self.shop.conf_url.len() >= 256 {
             return Err(ConfigError::Invalid { key: "shop.conf_url", reason: "must be under 256 bytes".into() });
@@ -399,7 +592,7 @@ mod tests {
     fn empty_file_gives_defaults() {
         let c = ServerToml::parse("").unwrap();
         assert_eq!(c.network.zone_port, 65006);
-        assert_eq!(c.inventory.prop_operation_notify, PropNotifyCmd::Metalib);
+        assert_eq!(c.inventory.prop_operation_notify, PropNotifyCmd::None);
         assert_eq!(c.game.verify_protocol, VerifyMode::Strict);
     }
 

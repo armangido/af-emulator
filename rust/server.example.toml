@@ -46,7 +46,8 @@ enable_mall = true
 enable_renew = true
 # Extend time-limited items (C2ZN_ReqPropAddAvaildPeriod 0xA509).
 enable_add_period = true
-# Buying for another player. Off until gifting is implemented end to end.
+# Buying shop items for friends, and claiming them (mail and gifts). Off by default:
+# parts of it are not yet confirmed in the PH client (see rust/README.md, "Mail and gifts").
 enable_gifts = false
 
 [dedicated_server]
@@ -85,11 +86,8 @@ template_uin = 10001
 player_props_per_packet = 5
 # Rows per ZN2C_NtfUpdatePlayerProperty packet (compiled capacity 100, PH live-tested with 5).
 update_props_per_packet = 5
-# Echo after the A009 equip response:
-#   "metalib"     = 0xA00B ZN2C_NtfPropOperation, as compiled in proto_c2zn.tdr
-#   "legacy-a00a" = 0xA00A, what the Python server sends today
-#   "none"        = A009 only
-prop_operation_notify = "metalib"
+# PH applies the change in A009. "metalib" also replays it via A00B for testing.
+prop_operation_notify = "none"
 # Validity of starter items in hours; -1 = permanent.
 starter_avail_hours = -1
 expire_check_seconds = 60
@@ -106,3 +104,22 @@ level = "info"
 path = '.logs/af-server.log'
 # "off" or "full". Full capture holds private data; never publish .logs.
 packet_capture = "off"
+
+[web]
+# The built-in web site that `af-server serve` runs: a page where players create a game
+# account (/register) and an admin panel (/admin) to see who is online and manage accounts.
+enabled = true
+port = 8080
+# Who may open each part, judged by the visitor's address:
+#   "local" = this computer only (default)
+#   "lan"   = this computer and private network addresses (10.x, 172.16-31.x, 192.168.x)
+#   "any"   = anyone who can reach the port, including the internet
+# The site listens on 127.0.0.1 while both are "local", otherwise on every network card.
+registration = true
+registration_access = "local"
+# New accounts one address may create per hour.
+registrations_per_ip_per_hour = 3
+admin_access = "local"
+# The admin panel stays off until a password of at least 10 characters is set here or in a file.
+admin_password = ""
+# admin_password_file = 'server/admin.password'

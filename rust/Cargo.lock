@@ -111,6 +111,7 @@ dependencies = [
  "af-store",
  "af-tdr",
  "getrandom",
+ "rusqlite",
  "sha2",
  "thiserror",
 ]
@@ -120,6 +121,7 @@ name = "af-store"
 version = "0.1.0"
 dependencies = [
  "af-game",
+ "af-proto",
  "getrandom",
  "hmac",
  "pbkdf2",

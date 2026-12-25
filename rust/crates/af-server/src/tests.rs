@@ -14,11 +14,11 @@ RawItemDatas=(nItemID = 100001,Location = 0,MainShowType = 0,RepairType = 2,nRep
 RawItemDatas=(nItemID = 100002,Location = 0,MainShowType = 0,RepairType = 4,nRepairPrice = 200002,bCanUnequip = true)\n\
 RawItemDatas=(nItemID = 100009,Location = 1,MainShowType = 0,RepairType = 2,nRepairPrice = 6300,DurableMax = 2160,bCanUnequip = true)\n\
 RawItemDatas=(nItemID = 100058,Location = 2,MainShowType = 0,bCanUnequip = true)\n\
-RawItemDatas=(nItemID = 100010,Location = 3,MainShowType = 0,bCanUnequip = true)\n\
+RawItemDatas=(nItemID = 100010,Location = 3,MainShowType = 0,bCanUnequip = true,bDroppable = true)\n\
 RawItemDatas=(nItemID = 300121,Location = -1)\n\
 RawItemDatas=(nItemID = 300122,Location = -1)\n\
 RawItemDatas=(nItemID = 100602,Location = 0,MainShowType = 1)\n\
-RawItemDatas=(nItemID = 100049,Location = 8,MainShowType = 2)\n";
+RawItemDatas=(nItemID = 100049,ResID1=1677721600,ResID2=131073,Location = -1,MainShowType = 3)\n";
 
 pub(crate) const COMMS: &[u8] = b"\
 RawCommodityDatas=(nCommodityID=200001, sItemName=\"M4A1 [AF]\", sCommodityType=\"GP\", nPriceArray=(18750), nAvailPreiodArray=(-1), nItemIDArray=(100001))\n\
@@ -26,7 +26,7 @@ RawCommodityDatas=(nCommodityID=200002, sItemName=\"AK47-R\", sCommodityType=\"M
 
 const NOW: i64 = 1_797_987_082;
 
-fn service() -> ZoneService {
+pub(crate) fn service() -> ZoneService {
     let cfg = ServerToml::parse("[game]\nverify_protocol = \"off\"\n").unwrap();
     let catalog = af_catalog::Catalog::from_plaintext(ITEMS, COMMS).unwrap();
     let mut svc = ZoneService::new(cfg, catalog, Store::in_memory().unwrap());
@@ -58,6 +58,7 @@ fn new_account_login_publishes_starter_inventory() {
 #[test]
 fn equip_roundtrip_with_metalib_notify() {
     let mut svc = service();
+    svc.cfg.inventory.prop_operation_notify = PropNotifyCmd::Metalib;
     let mut s = svc.open_session(10001).unwrap();
     let primary = (10001u64 << 32) | 4;
     let bag1 = (10001u64 << 32) | 2;
@@ -66,6 +67,7 @@ fn equip_roundtrip_with_metalib_notify() {
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].cmd, cmd::RES_PROPOPERATION);
     assert_eq!(out[1].cmd, cmd::NTF_PROPOPERATION);
+    assert_eq!(NtfPropOperation::from_bytes(&out[1].body).unwrap().0, take.0);
     let eq = ReqPropOperation(PropOperation { operation: prop_op::EQUIP, subject_gid: primary, target_gid: bag1, location: location::BAG });
     let out = call(&mut svc, &mut s, &eq);
     let res = ResPropOperation::from_bytes(&out[0].body).unwrap();
@@ -86,7 +88,7 @@ fn refused_takeoff_echoes_request_and_sends_no_notify() {
     let out = call(&mut svc, &mut s, &req);
     assert_eq!(out.len(), 1);
     let res = ResPropOperation::from_bytes(&out[0].body).unwrap();
-    assert_eq!(res.result, err::ZONE_FAIL);
+    assert_eq!(res.result, err::ZONE_FAIL_CANNOTTAKEOFF);
     assert_eq!(res.op, req.0);
 }
 
@@ -176,3 +178,5 @@ fn online_expiry_sends_delete() {
     let upd = NtfUpdatePlayerProperty::from_bytes(&out[0].body).unwrap();
     assert_eq!((upd.reason, upd.props[0].op_type, upd.props[0].prop.item_id), (update_reason::EXPIRE_ONLINE, update_op::DEL, 100002));
 }
+
+mod equip;

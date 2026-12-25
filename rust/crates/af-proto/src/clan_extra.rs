@@ -5,7 +5,7 @@
 use crate::{FieldSpec, Message, Spec, TdrStruct};
 use af_tdr::metalib::ty::*;
 use af_tdr::{Reader, Result, TdrError, Writer};
-use crate::clan::count_of;
+use crate::count_of;
 
 // The metalib spells the command BAGDE and the struct Badge.
 impl Message for C2ZN_ReqBadgeAddAvaildPeriod {

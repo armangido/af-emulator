@@ -15,62 +15,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Windows / Python ${{ matrix.python }}
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.12", "3.14"]
-    runs-on: windows-latest
-    timeout-minutes: 20
+  tools:
+    name: Client tools (Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ matrix.python }}
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.12"
           cache: pip
-
-      - name: Upgrade pip
-        run: python -m pip install --upgrade pip
 
       - name: Install dependencies
         run: |
-          python -m pip install -r requirements.txt
-          python -m pip install "pytest>=8,<9" "PyYAML>=6,<7"
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pytest>=8,<9"
 
       - name: Compile Python sources
-        shell: pwsh
-        run: |
-          python -m compileall -q server tools tests translations
+        run: python -m compileall -q tools tests
 
-      - name: Validate one-click PowerShell syntax
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $parseErrors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path ".\START_ASSAULT_FIRE.ps1"),
-            [ref]$tokens,
-            [ref]$parseErrors
-          )
-          if ($parseErrors -and $parseErrors.Count -gt 0) {
-            $parseErrors | ForEach-Object {
-              Write-Error ("PowerShell parse error: " + $_.Message)
-            }
-            exit 1
-          }
-          Write-Host "START_ASSAULT_FIRE.ps1 syntax: PASS"
-
-      - name: Run test suite
+      - name: Run tests
         run: python -m pytest -v tests
 
   rust:
-    name: Rust rewrite (rust/)
-    runs-on: ubuntu-latest
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
       run:

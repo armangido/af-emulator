@@ -203,6 +203,7 @@ impl ZoneService {
                     };
                     match self.store.create_clan_with_code(&clan, clan_role::CAPTAIN, &r.safe_code)? {
                         Some(id) => {
+                            self.social_achievements(uin)?;
                             eprintln!("[af-server] B001 uin={uin} created clan {id} {name:?}");
                             clan_err::SUCC
                         }
@@ -351,6 +352,7 @@ impl ZoneService {
                     (None, _) => (clan_err::NO_CLAN, String::new()),
                     (Some(cl), None) if cl.recruit_type == recruit_type::PUBLIC => {
                         if self.store.add_clan_member(cl.id, uin, clan_role::PLAYER, now)? {
+                            self.social_achievements(uin)?;
                             let me = self.me(c);
                             self.refresh_members(cl.id, refresh::ADD, &me, None, &[uin])?;
                             (clan_err::SUCC_JOIN, cl.name.clone())
@@ -408,6 +410,7 @@ impl ZoneService {
                             } else if self.store.clan_of(who)?.is_some() {
                                 clan_err::HAVE_CLAN
                             } else if self.store.add_clan_member(id, who, clan_role::PLAYER, now)? {
+                                self.social_achievements(who)?;
                                 self.notify_approval(who, &clan, true)?;
                                 let joined = self.member_of(id, who)?.expect("just added");
                                 let me = self.member_of(id, uin)?.unwrap_or_else(|| self.me(c));
@@ -459,6 +462,7 @@ impl ZoneService {
                     Some(_) if mine.is_some() => (clan_err::HAVE_CLAN, String::new()),
                     Some(cl) => {
                         if self.store.add_clan_member(cl.id, uin, clan_role::PLAYER, now)? {
+                            self.social_achievements(uin)?;
                             let me = self.me(c);
                             self.refresh_members(cl.id, refresh::ADD, &me, None, &[uin])?;
                             (clan_err::SUCC, cl.name)

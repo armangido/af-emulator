@@ -10,6 +10,8 @@
 //! only ASCII structure is parsed, which is safe because GBK trail bytes never collide with
 //! `"`, `,`, `(` or `)`.
 
+pub mod achievement;
+pub mod mission;
 pub mod ue3;
 
 use aes::Aes128;
@@ -56,15 +58,17 @@ pub fn decrypt(blob: &[u8], label: &str) -> Result<Vec<u8>, CatalogError> {
     Ok(out)
 }
 
-/// `RawItemDatas` row. Only fields the server uses are typed; the rest stay in `extra`.
+/// Fields used from a `TGFPSItemLibrary.RawItemDatas` row.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Item {
     pub id: i32,
     pub name: String,
-    /// Default slot (`EPropLocationType`): 0..3 weapons, 10/11 roles, 12 bag, -1 component.
+    /// Default slot (`EPropLocationType`): 0..5 weapons, 10/11 roles, 12 bag, -1 nonexclusive.
     pub location: i32,
     /// 0 weapon, 1 character/appearance, 2 bag/function item ...
     pub main_show_type: i32,
+    /// TGFPSItemLibrary.RawItemDatas.ResID1 (high), ResID2 (low).
+    pub resource_id: Option<u64>,
     /// `ERENEWCOSTTYPE`: 1 TP time, 2 GP durability, 3 TP durability, 4 MP time.
     pub repair_type: i32,
     /// GP/TP repair price for durability items; the renewal commodity ID for time items.
@@ -77,6 +81,57 @@ pub struct Item {
     pub stack_num: i32,
     pub equip_level: i32,
     pub consume_type: i32,
+}
+
+/// TGResManager.eBindType, TGAvatarChar_Data.GetBindType (TGame 0x1462160).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bind {
+    Skin, Socket, Weapon, Package, Function, Skill, Role,
+}
+
+impl Item {
+    pub fn bind(&self) -> Option<Bind> {
+        use Bind::*;
+        match self.resource_id.map(|id| id >> 60) {
+            Some(0) => Some(Skin),
+            Some(1) => Some(Socket),
+            Some(2) => Some(Weapon),
+            Some(4) => Some(Package),
+            Some(5) => Some(Function),
+            Some(6) => Some(Skill),
+            Some(7) => Some(Role),
+            Some(_) => None,
+            // Reduced catalogs without resource words (inferred from the PH item rows).
+            None => match (self.main_show_type, self.location) {
+                (0, 0..=5) => Some(Weapon),
+                (1, 10 | 11) => Some(Role),
+                (1, 0..=2) => Some(Socket),
+                (2, 12) => Some(Package),
+                (1, 7) | (2, _) => Some(Function),
+                (3, _) => Some(Skill),
+                (_, -1) => Some(Skin),
+                _ => None,
+            },
+        }
+    }
+
+    /// GetCharacterID / GetFunctionalItemType (0x1462170), GetFamilyID
+    /// (0x1462180) and GetSkillGridNum / GetCampID (0x14621a0).
+    pub fn subtype(&self) -> Option<u8> {
+        self.resource_id.map(|r| (r >> 52) as u8)
+    }
+
+    pub fn family(&self) -> Option<u8> {
+        self.resource_id.map(|r| (r >> 16) as u8)
+    }
+
+    pub fn grid_cost(&self) -> u8 {
+        self.family().unwrap_or_default() & 15
+    }
+
+    pub fn slot(&self) -> i8 {
+        i8::try_from(self.location).unwrap_or(-1)
+    }
 }
 
 /// Currency a commodity is sold in.
@@ -117,6 +172,8 @@ pub struct Commodity {
     pub on_sale_date: i32,
     pub recall_date: i32,
     pub stack_prop: bool,
+    /// First entry of bGiveAndAskable (TGUI_ShopItemList.UpdateListData).
+    pub can_gift: bool,
 }
 
 impl Commodity {
@@ -130,12 +187,15 @@ impl Commodity {
 
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
+    pub achievements: achievement::Achievements,
+    pub missions: mission::Missions,
     pub items: BTreeMap<i32, Item>,
     pub commodities: BTreeMap<i32, Commodity>,
+    rank_thresholds: Vec<i32>,
 }
 
 impl Catalog {
-    /// Load both libraries from `<game>/TGame/Config`.
+    /// Load the item, commodity, achievement, rank and mission data from `<game>/TGame/Config`.
     pub fn load_dir(dir: &Path) -> Result<Self, CatalogError> {
         let read = |name: &str| {
             let p = dir.join(name);
@@ -143,7 +203,49 @@ impl Catalog {
         };
         let items = decrypt(&read("DefaultItemLibrary.ini")?, "DefaultItemLibrary.ini")?;
         let comms = decrypt(&read("DefaultCommodityLibrary.ini")?, "DefaultCommodityLibrary.ini")?;
-        Self::from_plaintext(&items, &comms)
+        let mut catalog = Self::from_plaintext(&items, &comms)?;
+        let system = achievement::SYSTEM;
+        let awards = achievement::AWARDS;
+        catalog.achievements = achievement::Achievements::parse(
+            &decrypt(&read(system)?, system)?, &decrypt(&read(awards)?, awards)?, &catalog,
+        )?;
+        let ranks = decrypt(&read("DefaultRankData.ini")?, "DefaultRankData.ini")?;
+        catalog.load_ranks(&ranks)?;
+        catalog.missions = mission::Missions::parse(&read("../Data/S_ResourceMission.bin")?, &ranks)?;
+        Ok(catalog)
+    }
+
+    /// TGPlayerScoreData.RankDatas is indexed by Level, including a dummy row at 0.
+    pub fn load_ranks(&mut self, data: &[u8]) -> Result<(), CatalogError> {
+        const MAX_LEVEL: usize = 100; // TGPlayerScoreData.RANKLEVEL_MAX
+        let mut thresholds = Vec::with_capacity(MAX_LEVEL + 1);
+        let invalid = |row| CatalogError::Row {
+            file: "DefaultRankData.ini".into(),
+            row,
+            detail: "expected consecutive levels 0..=100 with nondecreasing ExpValue".into(),
+        };
+        for (index, row) in ue3::rows(data, b"RankDatas").enumerate() {
+            let fields = ue3::fields(row);
+            let xp = ue3::int(&fields, "ExpValue").ok_or_else(|| invalid(index))?;
+            if index > MAX_LEVEL || ue3::int(&fields, "Level") != Some(index as i32)
+                || xp < thresholds.last().copied().unwrap_or(0)
+            {
+                return Err(invalid(index));
+            }
+            thresholds.push(xp);
+        }
+        if thresholds.len() != MAX_LEVEL + 1 {
+            return Err(invalid(thresholds.len()));
+        }
+        self.rank_thresholds = thresholds;
+        Ok(())
+    }
+
+    /// TGame.exe TGPlayerScoreData.RankLevel (0x1592590, compare at 0x1592755)
+    /// searches [1,101) for the highest ExpValue <= XP. EachExpValue (0x15928b9)
+    /// reads the same field. GfxMovie_Scoreboard.ShowOwnerPlayer passes BaseEXP + GetEXP.
+    pub fn rank_level(&self, xp: i32) -> u32 {
+        self.rank_thresholds.partition_point(|&threshold| threshold <= xp).saturating_sub(1).max(1) as u32
     }
 
     pub fn from_plaintext(items: &[u8], commodities: &[u8]) -> Result<Self, CatalogError> {
@@ -155,6 +257,8 @@ impl Catalog {
                 id,
                 name: ue3::text(&m, "ItemName"),
                 location: ue3::int(&m, "Location").unwrap_or(-1),
+                resource_id: ue3::int(&m, "ResID1").zip(ue3::int(&m, "ResID2"))
+                    .map(|(hi, lo)| (u64::from(hi as u32) << 32) | u64::from(lo as u32)),
                 main_show_type: ue3::int(&m, "MainShowType").unwrap_or(-1),
                 repair_type: ue3::int(&m, "RepairType").unwrap_or(0),
                 repair_price: ue3::int(&m, "nRepairPrice").unwrap_or(0),
@@ -190,6 +294,7 @@ impl Catalog {
                 on_sale_date: ue3::int(&m, "ItemOnSaleDate").unwrap_or(0),
                 recall_date: ue3::int(&m, "ItemRecallDate").unwrap_or(0),
                 stack_prop: ue3::boolean(&m, "bStackProp").unwrap_or(false),
+                can_gift: ue3::text(&m, "bGiveAndAskable").split(',').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             };
             if cat.commodities.insert(id, c).is_some() {
                 return Err(bad(format!("duplicate commodity {id}")));
@@ -212,7 +317,11 @@ impl Catalog {
 
     /// Role1 (10) or Role2 (11) for character roots.
     pub fn role_slot(&self, item_id: i32) -> Option<i8> {
-        match self.item(item_id)?.location {
+        let item = self.item(item_id)?;
+        if item.bind() != Some(Bind::Role) {
+            return None;
+        }
+        match item.location {
             10 => Some(10),
             11 => Some(11),
             _ => None,
@@ -221,19 +330,18 @@ impl Catalog {
 
     /// Backpacks: catalog location Bag (12) with MainShowType 2.
     pub fn is_bag(&self, item_id: i32) -> bool {
-        self.item(item_id).is_some_and(|i| i.location == 12 && i.main_show_type == 2)
+        self.item(item_id).is_some_and(|i| i.location == 12 && i.bind() == Some(Bind::Package))
     }
 
-    /// Character accessories: MainShowType 1 with a character socket (0/1/2/7).
-    /// The same socket numbers inside a backpack are weapon slots, so the show type decides.
+    /// TGResManager.Bind_Socket. Badge 7 is a root function item.
     pub fn accessory_slot(&self, item_id: i32) -> Option<i8> {
         let i = self.item(item_id)?;
-        (i.main_show_type == 1 && matches!(i.location, 0 | 1 | 2 | 7)).then_some(i.location as i8)
+        (i.bind() == Some(Bind::Socket)).then_some(i.slot())
     }
 
     /// Bundle items that are character components (catalog location -1 under a role root).
     pub fn is_component(&self, item_id: i32) -> bool {
-        self.item(item_id).is_some_and(|i| i.location == -1)
+        self.item(item_id).is_some_and(|i| i.bind() == Some(Bind::Skin))
     }
 
     /// Order-independent hash of the parsed catalog, used for ZN2C_ResShopConfHash.

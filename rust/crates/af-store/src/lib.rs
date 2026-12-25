@@ -4,13 +4,18 @@
 //! profile + wallet + full inventory replacement + new money-flow rows commit together.
 
 use af_game::{MoneyFlowRow, PlayerState, Prop, Wallet};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod achievement;
+pub mod admin;
 pub mod clan;
 pub mod clan_extra;
 pub mod friend;
+pub mod mail;
+pub mod mission;
+mod records;
 pub use clan::{Clan, ClanMember, ClanRequest};
 pub use friend::Contact;
 
@@ -119,8 +124,13 @@ impl Store {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(clan::CLAN_SCHEMA)?;
-        conn.execute_batch(friend::FRIEND_SCHEMA)?;
         clan_extra::initialize(&conn)?;
+        conn.execute_batch(friend::FRIEND_SCHEMA)?;
+        conn.execute_batch(achievement::SCHEMA)?;
+        conn.execute_batch(mail::MAIL_SCHEMA)?;
+        conn.execute_batch(admin::ADMIN_SCHEMA)?;
+        conn.execute_batch(mission::SCHEMA)?;
+        conn.execute_batch(records::SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -177,11 +187,17 @@ impl Store {
 
     /// Persist the whole player state plus new money-flow rows atomically.
     pub fn save_player(&mut self, st: &PlayerState, moneyflow: &[MoneyFlowRow], reason: &str) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::write_player(&tx, st, moneyflow, reason)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_player(tx: &Transaction<'_>, st: &PlayerState, moneyflow: &[MoneyFlowRow], reason: &str) -> Result<()> {
         if st.uin < 10001 {
             return Err(StoreError::Invalid(format!("uin {} below 10001", st.uin)));
         }
         let now = utc_now_iso();
-        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO player_profiles(uin, nickname, experience, current_role_gid, current_bag_gid, next_gid, created_at, updated_at)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
@@ -217,21 +233,22 @@ impl Store {
                 ])?;
             }
         }
-        Self::insert_moneyflow(&tx, st.uin, moneyflow, &now)?;
+        Self::save_flow(tx, st.uin, moneyflow, &now)?;
         let meta = format!("{{\"reason\": \"{}\", \"at\": \"{now}\"}}", reason.replace(['"', '\\'], ""));
         tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", params![format!("player_state_last_save:{}", st.uin), meta])?;
-        tx.commit()?;
         Ok(())
     }
 
-    fn insert_moneyflow(tx: &Connection, uin: u32, moneyflow: &[MoneyFlowRow], now: &str) -> Result<()> {
-        let mut ins = tx.prepare(
-            "INSERT INTO player_moneyflow(uin, occurred_at, money_type, number, current_balance, reason, details, commodity_ids, created_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        )?;
-        for m in moneyflow {
-            let ids = format!("[{}]", m.commodity_ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","));
-            ins.execute(params![uin, m.occurred_at.max(0), m.money_type, m.number, m.current, m.reason, m.details, ids, now])?;
+    fn save_flow(tx: &rusqlite::Transaction<'_>, uin: u32, moneyflow: &[MoneyFlowRow], now: &str) -> Result<()> {
+        {
+            let mut ins = tx.prepare(
+                "INSERT INTO player_moneyflow(uin, occurred_at, money_type, number, current_balance, reason, details, commodity_ids, created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            for m in moneyflow {
+                let ids = format!("[{}]", m.commodity_ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","));
+                ins.execute(params![uin, m.occurred_at.max(0), m.money_type, m.number, m.current, m.reason, m.details, ids, now])?;
+            }
         }
         Ok(())
     }
@@ -325,6 +342,35 @@ mod tests {
         assert!(s.load_player(10002).unwrap().is_none());
         s.save_player(&st, &[], "test").unwrap();
         assert_eq!(s.load_player(10002).unwrap().unwrap(), st);
+    }
+
+    #[test]
+    fn records_survive_store_reopen_and_reject_corrupt_rows() {
+        use af_proto::records::ZN2C_ResPlayerPVETimes;
+        // A keeper holds this private test database across two independent Store connections.
+        let db = "file:af_store_records_test?mode=memory&cache=shared";
+        let _keeper = Connection::open(db).unwrap();
+        let player = state();
+        let uin = player.uin;
+        let mut times = ZN2C_ResPlayerPVETimes { sv_times: 5, ..Default::default() };
+        {
+            let mut s = Store::open(Path::new(db)).unwrap();
+            assert!(s.save_player_record(uin, &times).is_err());
+            s.save_player(&player, &[], "test").unwrap();
+            s.save_player_record(uin, &times).unwrap();
+            times.sv_times += 1;
+            s.save_player_record(uin, &times).unwrap();
+            assert!(s.finish_local_match(uin, 2).unwrap());
+        }
+        let s = Store::open(Path::new(db)).unwrap();
+        assert_eq!(s.player_record::<ZN2C_ResPlayerPVETimes>(uin).unwrap(), times);
+        assert_eq!(s.completed_local_modes(uin).unwrap(), vec![2]);
+        assert!(!s.finish_local_match(uin, 2).unwrap());
+        s.conn.execute("UPDATE rs_player_records SET body = x'01'", []).unwrap();
+        assert!(matches!(s.player_record::<ZN2C_ResPlayerPVETimes>(uin), Err(StoreError::Invalid(_))));
+        s.conn.execute("DELETE FROM player_profiles WHERE uin = ?", [uin]).unwrap();
+        assert_eq!(s.player_record::<ZN2C_ResPlayerPVETimes>(uin).unwrap(), ZN2C_ResPlayerPVETimes::default());
+        assert!(s.completed_local_modes(uin).unwrap().is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # af-server (Rust rewrite)
 
-This folder is the Rust rewrite of the Python emulator in `server/`. It is being built in
-milestones; the Python server stays in place until the Rust one reaches parity.
+This folder is the Assault Fire PH server, a Rust rewrite of the earlier Python emulator (kept on the `legacy/python-final` branch). It is built in
+milestones.
 
 **Milestone 1: inventory and shop.** Equip, take off, drop, item expiry, durability repair,
 time extension and Mall purchases, persisted in the same SQLite database the Python server uses.
@@ -12,7 +12,7 @@ query and TGame's zone list) and ZONE (65006). A client logs in, creates its cha
 first time, gets its profile, inventory and wallet, and then reaches the inventory and shop
 handlers. A TGame restart within the session lifetime reconnects without logging in again.
 Accounts and sessions use the Python server's tables, so the two servers can share a database.
-Rooms, matches, friends and clans are not ported yet; their commands are logged and ignored.
+The sections below describe rooms, matches, records, missions, achievements, friends and clans.
 
 ## Source of truth
 
@@ -61,16 +61,13 @@ Differences from the Python server that come from the binary data:
 * Shop failure codes are `0x02xx` (`SHOP_ERR_FAIL = 0x200`, `NOTENOUGHMONEY = 0x20C`, …). Python
   sends `0x82xx`.
 * `EUpdatePropertyType_BUY` is 2. Python sends 8, which is `ADDAVAILD` in the metalib.
-* `ID_ZN2C_NTF_PROPOPERATION` is `0xA00B`. Python sends the equip echo as `0xA00A`
-  (`UpdatePlayerProperty`). `inventory.prop_operation_notify = "legacy-a00a"` restores the old
-  behaviour for side-by-side live testing.
 * Weapon durability comes from `DurableMax` (e.g. M4A1 2160). Python stored 100.
 * `bCanUnequip = false` blocks take-off and `bDroppable = false` blocks drop.
 * Repair (`0xA50B`) and time extension (`0xA509`) are new; Python had neither.
 * Season-time replies (`0xF125`/`0xF127`) are six `i32` with no Result field. Python put a
   `u16` Result first, shifting every field by two bytes.
-* `0xA357`/`0xA358` is `DetailedMainChnlList`, not a channel ping. The Rust server answers with
-  Result and zero rows; Python sent Result and an empty string.
+* `0xA357`/`0xA358` is `DetailedMainChnlList`. It lists all configured main channels
+  and the numbered sub-channel ranges on this zone.
 * Permanent props depend on the item library's `ConsumeType`. The client shows a duration only
   through `GetAvailTimeStr(hours)` (decrypted `UTGame.u`): `-1` is "Permanent", anything `<= 0`
   is "1Hour", otherwise days or hours. Timed items (`ConsumeType = 1`, e.g. QBS09) pass
@@ -87,18 +84,34 @@ Still inferred, to confirm in a live session:
   `GetCurrentRepairPriceValue` (encrypted `UTGame.u`); the native renew handlers in TGame.exe
   are obfuscated. The server charges `ceil(nRepairPrice × missing / DurableMax)`.
 * Whether the client needs the `A00A` follow-up after `A50C`/`A50A` (sent, with `OpType = MOD`).
-* `ResDropProp.AddGP` is sent as 0.
+* Drop settlement follows the GP preview in `GfxMovie_AvatarRoom.DropItem`.
 * A001 result `0x0401` for an account without a nickname. It is not a metalib macro. The Python
   server's live tests found that `GfxMovie_Loading`/`TGameAction_Login` routes it to the
   create-character screen. That routing lives in the script packages, which are encrypted in PH
   (no UE3 package tag; the `.int` files are encrypted too), and the native handler
   `UTGOnlineClient::HandleMessage_Response_Login` sits in TGame.exe's obfuscated `.xdat1`
   section, so neither could be read statically yet.
-* The login publish order (A005 without role, A006, A005 with role, A00A, FF13, only after FF05)
+* The login publish order (A005 with role, A006, A005 with role, A00A, FF13, only after FF05)
   and the first-character order (A003 and A005, A006 only after A146/A147). TGame.exe confirms
   native handlers for each of these messages (login, CheckNickName, CreateAccount,
   ChangeLoginRole, NtfPlayerInfo, ZoneHints, channel lists, online time, daily notice, season
   times), but not the order it needs them in.
+
+## PH equipment
+
+A008 selects a role or bag, equips a weapon, skill, appearance part or function item,
+or takes an item off. Storage has owner zero and keeps the item location. Login repairs
+older storage rows marked as bag 12. A005 carries the selected role and A006 carries
+each prop’s owner and location. The server keeps a role per camp and each bag’s loadout.
+A33C prompts an expiry check against server time. A363 handles the inventory drop button.
+
+TGame applies equipment in both A009 and A00B. The inferred default sends A009 once.
+Explicit `inventory.prop_operation_notify = "metalib"` also sends A00B for testing.
+The legacy A00A setting now behaves like `"none"` because A00A carries property updates.
+Failure mappings, expiry fallback order and profile timing still need client confirmation.
+The client checks character family for sockets. No independent sex or owned-skill rank
+check was found. To repeat the in-memory replay against installed item data, run
+`AF_EQUIP_CONFIG_DIR=/path/to/TGame/Config cargo test -p af-server tests::equip::`.
 
 ## Layout
 
@@ -106,9 +119,9 @@ Still inferred, to confirm in a live session:
 crates/af-tdr      TDR codec, zone app frames, read-only proto_c2zn.tdr reader
 crates/af-proto    message structs + IDs, verified against the metalib
 crates/af-config   server.toml
-crates/af-catalog  encrypted item/commodity library reader
+crates/af-catalog  encrypted item, commodity and achievement library reader
 crates/af-game     player state, inventory, renew, shop rules (pure logic)
-crates/af-store    SQLite, schema-compatible with server/player_db.py
+crates/af-store    SQLite, schema-compatible with the Python server's database
 crates/af-net      login and connection: AUTH/AP, DIR, TACC role query, TPDU, ciphers, sessions
 crates/af-server   zone and lobby handlers, TCP listeners, `af-server` CLI
 ```
@@ -131,7 +144,9 @@ cargo run --release -p af-server -- serve   --config server.toml
 `APClient.dat` (the same `PRIVATE.PEM` the Python server uses). Logins check the `accounts` table;
 existing website registrations work unchanged.
 
-`check` verifies the protocol, loads both catalogs and opens the database. `dry-run` plays a
+`check` verifies the protocol and loads the catalogs without opening the player database.
+Set `AF_CHECK_IN_MEMORY=1` to also check the schema in an isolated database.
+`dry-run` plays a
 scripted session for a fresh in-memory player: take off and re-equip the starter shotgun, switch
 backpacks, buy a GP durability weapon, wear it down, repair it, buy an MP time-limited weapon,
 extend it, then drop the first weapon.
@@ -142,6 +157,41 @@ Channel switch (A12E/A12F), room list, create, enter, leave, camp, ready, settin
 join and quit are in `crates/af-server/src/rooms.rs`; every layout and ID is read from PH's
 `proto_c2zn.tdr` (`check` covers them). The client waits for the A12F answer before it shows the
 room list, which is why entering a channel used to hang.
+
+### Lobby directory and room refresh
+
+Each `[[channels]]` entry supplies a main channel for A355/A356, A132/A133 and
+A357/A358. Sub-channel IDs run from 1 across all entries. A133 carries literal
+names. A358 expands numbered ranges, so use labels like `Channel 1` and
+`Channel 2` for consistent display. For unnumbered names the server infers a
+number from the position within the main channel. The client reserves `%` for
+the number position. The detailed directory replaces literal percent signs with spaces.
+
+A100 polls every four seconds. Each A102 clears and redraws the current
+sub-channel, including when the last room closes. The server derives lock,
+in-match and full flags from live rooms and preserves the host's spectator
+option. The PH room-info-by-ID native returns without sending a request.
+
+This zone advertises a single endpoint. A130/A131 declines remote handoff
+and A137/A138 accepts cancellation. These are inferred single-zone policies.
+FF02, FF03 and FF20 receive no reply. Panel presence forwarding is unimplemented.
+
+### Room actions and search
+
+The host can rename the room (A210–A212), transfer ownership (A603/A604 and A10C)
+and change mode or map (A11E/A330/A11F). A601/A602 switches the caller between
+fighter and observer seats. A10F tells everyone where the player moved. PH uses
+two banks of 16 seats, with fighters first in each bank.
+
+A390/A391 returns up to 15 matches across all local channels. A392/A393 recommends
+a room with an open fighter seat. Both identify the room's main and sub-channel.
+A direct A103 rechecks channel capacity and clan membership before moving the player.
+On a quick-game miss the client can start room creation. The zone infers
+reply order, generic refusal codes, first-free seat choice, flag matching and
+room ordering. Search has no remote-zone ranking or progression checks. A407
+remains disabled until the speaker debit can be verified.
+
+### Starting a match
 
 When the owner presses Start, every member gets `ZN2C_NtfStartMatch` with the address in
 `[dedicated_server]`:
@@ -160,12 +210,39 @@ The client encrypts its UDP link with whatever key the lobby sends (TGame.exe so
 player's name, camp, experience and items on the Linux server first; the protocol is described in that file. Start and
 late join fail when the server does not confirm. A player who joins the same match again keeps the key. The clan name is not sent yet.
 Without a secret everybody gets `key` or `key_file` (all zeros by default), which fits the Windows dedicated-server path of the
-Python server and a Linux server with open login. The server runs the map it was started with; the room's map
-choice is not passed to it yet.
+Python server and a Linux server with open login. A new match also sends the
+room's mode, map, flags and player limit. The Linux server's lobby manager (`tools/afph/afph_lobbies.py`) starts an own match for
+each room with them and answers with its UDP port, which goes to the clients. A single server ignores them and plays its own map.
 
 Inferred, not read from the game: A10B is followed by A105 for the creator (Python live result),
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
 `EPlayerState_*` value.
+
+## Match results
+
+The zone handles common-room quit (A117–A119), successful loading (A11C/A11D), and
+return to the waiting room (A122). A failed load updates the seat with A119. The zone
+infers the notification order and releases the room's join tickets after its last
+active seat leaves. `match_results.rs` cites the client functions for each message.
+
+For regular multiplayer, `TGGame.EndGame` calls `TGOnlineDS.SendGameOverReport`.
+A11B travels from the zone to the scoreboard. The dedicated-server report transport
+and reward formulas remain unverified. The zone does not accept client scoreboards,
+emit A11B, accumulate multiplayer stats or award XP or GP.
+
+## Player records and training
+
+The 15 queries in A123–A12C and A14D–A160 read generated PH record snapshots from
+`rs_player_records`. Missing records have zero counters. The viewer can query other
+players for PVP, PVE, PVM, CTM, TTM, BIO, BIO2 and MDM. Personal match data (PL)
+follows the profile visibility check for friends and teammates. The zone infers
+self-only access for CL, daily, PVE times, PPZ, PZ2 and SV3, and prefers the UIN
+over a stale name. Daily rollover and privacy-setting changes remain pending.
+
+Training completion (A369) saves a mode once in `rs_local_match` and returns A36A
+with zero GP. The zone infers that A368 should restore completed modes on profile
+publish. A005 uses stored XP and the thresholds in `DefaultRankData.ini` when
+available. The minimum rank is 1. See `af-server/src/records.rs` for client traces.
 
 ## Clans
 
@@ -226,9 +303,82 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
 `InviteeUin` of A14C.
 
-Not yet: gift requests to friends, friend messages, closeness and ratings, QQ friends, friend cards.
+Not yet: gift requests to friends, closeness and ratings, QQ friends, friend cards.
+
+## Chat
+
+The PH Rust zone handles channel, room and clan ("Team") broadcasts (A403/A404) and
+stranger, friend and clan-member whispers (A405/A406). Senders get A408 on success or
+A402 on failure. The generated layouts and wire values come from `proto_c2zn.tdr`.
+`TGOnlineClient`, `TGOnlineChatManager`, the two chat movies and `GfxMovie_FriendWhisper`
+show how the PH client submits messages and displays replies.
+
+Channel broadcasts use the zone's single channel. Room and clan broadcasts use current
+membership. A whisper blocked by `rs_enemy` gets the same reply as an offline target,
+an inferred fallback because the scripts show only client-side blacklist filtering.
+
+GM commands, banned-word filtering, voice, paid/system broadcasts, clan speech bans
+and game-specific chat channels remain outside this implementation.
+
+## Web site
+
+`crates/af-server/src/web.rs` serves a registration page (`/register`) and an admin panel (`/admin`) next to the game listeners, configured in `[web]`. Registration uses the same account rules and verifiers as `account-create` and stores the visitor's address; the admin panel lists the server's state and accounts and can create accounts, set passwords and disable or enable logins (the `status` column the AUTH check already reads). Per player it edits the wallet, adds Mall commodities to storage (`af_game::shop::build_commodity_props`, as a purchase does), removes items (`Inventory::remove_tree`, as drop and expiry do) and sends operator gifts; wallet and item edits are refused while the UIN is in `ZoneService::online`, since the connection's own `PlayerState` is saved over the database. Operator gifts are rows in `rs_mail_purchase`/`rs_mail_gift` with the receiver as payer (the table needs a real profile) and the chosen sender name as `payer_nickname`, so they arrive through the existing A007 gift list and A008 claim; they are pushed at once to an online receiver. That the client shows such a gift as received from that name follows from `UpdateGiftList` reading `PayerNickName` and `Type`, not from a live test. Every panel change and registration goes to `rs_admin_log` (`af-store/src/admin.rs`) with what is needed to undo it; undo refuses when the current state no longer matches what was logged. `registration_access` and `admin_access` (`local`, `lan`, `any`) are checked against each visitor's address; both default to `local`. The admin panel stays off without a password, uses an HttpOnly SameSite=Strict cookie and a per-session form token, and locks an address out after 5 wrong passwords. Plain HTTP with std only, no extra dependencies.
+
+## Achievements and player cards
+
+C001–C012 cover category progress, earned cards, new completions, card edits, score,
+recent and per-level history, friend checks, card lookups, match card notices and
+score awards. The server loads 355 IDs across 440 stages from
+`DefaultTGAchievementSystem.ini` and six item bundles from `DefaultTGAchievementAward.ini`.
+Set `AF_PH_CONFIG_DIR` to the installed `TGame/Config` directory when running tests
+to exercise the full catalogs. SQLite stores progress, first completions, claims
+and the equipped card. A claim commits with the inventory and uses the shop's A00A path.
+
+Clan membership, friend count, GP/AP spending and storage size use server data.
+Match settlement should call `ZoneService::record_achievement_progress(uin, id, total)`
+with an absolute verified counter or 1 for a completed event, then deliver the returned
+C005 frames to that player. Kills, wins, mode objectives and QT voice conditions
+still need settlement. C00C cannot supply a counter.
+
+The current-stage encoding, timestamp units, rejection codes, C010 audience and
+C012-before-A00A order are inferred. The movie disables claims after any award bit
+is set. There is no monthly reset or activity-day eligibility rule yet. See
+`crates/af-server/src/achievements.rs` for the script references.
+
+## Missions and daily tasks
+
+The zone loads open tasks from `TGame/Data/S_ResourceMission.bin` and rank thresholds from
+`DefaultRankData.ini`. D001–D013 cover offers, progress, acceptance, view state, timers,
+drop and commit. D020 and D008 cannot grant client-reported progress in this PH catalog.
+D014–D019 have rejection or notification handling only. No survey or QT task is open.
+A fresh account has no eligible task until rank 2 without a net café entitlement.
+
+`rs_missions` and `rs_mission_finishes` retain progress and completion counts. GP/MP
+credits commit with the claim and publish the shop wallet and Consumer List frames.
+The per-player random draw, weekly anchor, failed-only drop and notification order are
+inferred. Daily cycles roll over at 00:00 UTC. Online time works for missions 37–39.
+Match qualification and clan prestige are pending. Settlement can call
+`ZoneService::record_match_progress` with the owned GID, exact catalog goal and verified
+cumulative total. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
 
 ## Next milestones
 
 1. Pass the room's map and players to the dedicated server, match results.
-2. Friends, clans, nickname change, development web, then retire `server/`.
+2. Nickname change and the systems listed as not done above.
+
+## Mail and gifts
+
+Friend notes (A329/A32A) are saved in SQLite and published in the recipient's next
+lobby profile (AB02). AB04 marks selected mail as read and AB03 deletes it.
+The PH client enables friend notes at 50 intimacy. The current Rust friends service
+reports stored intimacy and has no gameplay path that increases it.
+
+Set `[features] enable_gifts = true` to enable catalog gifts for eligible friends.
+A505/A506 saves a paid gift, A007 publishes its history, A31D/A31E carries the
+optional note, and A507/A508 claims the item through the recipient's inventory.
+The catalog supplies the price, contents and duration. Restarting the zone preserves
+unclaimed gifts and unread notes. Each claim grants the items once.
+
+The exact native offline gift-blob format remains unverified. Unread present notes
+use A31E after the login mailbox and gift list. Gift demands, history trimming,
+system gifts and clan warehouse donations remain outside this implementation.

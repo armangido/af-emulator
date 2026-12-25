@@ -1,17 +1,17 @@
 //! `af-server` command line.
 //!
 //! * `af-server check [--config server.toml]` - verify the protocol against the game's
-//!   proto_c2zn.tdr, load the catalogs and open the database, then print what was found.
+//!   proto_c2zn.tdr and load the catalogs without opening the player database.
 //! * `af-server dry-run [--config server.toml]` - run a scripted equip / buy / repair /
 //!   extend / drop session for a fresh in-memory player against the real game catalogs.
 //! * `af-server serve [--config server.toml]` - run the VERSION, AUTH, DIR, ROLE and ZONE
-//!   listeners for the game client.
+//!   listeners for the game client, and the web site (registration and admin panel, `[web]`).
 //! * `af-server account-create <username> <password> [--config server.toml]` - add a login
 //!   account (the same verifiers the Python website registration stores).
 
 use af_proto::ids::{cmd, err, live, location, prop_op};
 use af_proto::*;
-use af_server::boot::{BootReport, boot};
+use af_server::boot::{BootError, BootReport, boot, inspect_game};
 use af_server::{ZoneService, ZoneSession};
 use af_store::Store;
 use af_tdr::frame::{AppFrame, ClientFrame};
@@ -38,6 +38,23 @@ fn main() -> ExitCode {
     }
     if sub == "account-create" {
         return account_create(&config, &positional);
+    }
+    if sub == "check" {
+        let result = if std::env::var_os("AF_CHECK_IN_MEMORY").as_deref() == Some("1".as_ref()) {
+            af_server::boot::check_in_memory(&config).map(|(_, rep)| rep)
+        } else {
+            af_config::ServerToml::load(&config).map_err(BootError::from).and_then(|cfg| inspect_game(&cfg)).map(|(_, rep)| rep)
+        };
+        return match result {
+            Ok(rep) => {
+                print_report(&rep);
+                if rep.mismatches.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            }
+            Err(e) => {
+                eprintln!("af-server: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let (svc, rep) = match boot(&config) {
         Ok(v) => v,
@@ -73,6 +90,26 @@ fn serve(svc: ZoneService) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let web_cfg = shared.zone.lock().unwrap_or_else(|e| e.into_inner()).cfg.web.clone();
+    if web_cfg.enabled {
+        let admin = match web_cfg.admin_password() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("af-server: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let listener = match af_server::web::bind(&web_cfg) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("af-server: cannot listen on {}:{} for WEB: {e}", web_cfg.bind(), web_cfg.port);
+                return ExitCode::FAILURE;
+            }
+        };
+        let web = af_server::web::Web::new(shared.clone(), web_cfg.clone(), admin);
+        eprintln!("[af-server] WEB listening on {}:{} ({})", web_cfg.bind(), web_cfg.port, web.summary());
+        af_server::web::spawn(web, listener);
+    }
     match af_server::net::serve(shared) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -126,7 +163,7 @@ fn print_report(r: &BootReport) {
     for m in &r.mismatches {
         println!("  MISMATCH {m}");
     }
-    println!("catalog: {} items, {} commodities", r.items, r.commodities);
+    println!("catalog: {} items, {} commodities, {} open missions", r.items, r.commodities, r.missions);
 }
 
 fn show(label: &str, frames: &[AppFrame]) {

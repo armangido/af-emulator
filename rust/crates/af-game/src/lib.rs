@@ -14,7 +14,7 @@ pub mod shop;
 pub mod starter;
 
 use af_proto::PropInfo;
-use af_proto::ids::{live, location};
+use af_proto::ids::live;
 
 /// One owned prop, mirroring a `player_inventory` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +42,8 @@ impl Prop {
         self.expires_at > 0 && self.expires_at <= now
     }
     pub fn in_storage(&self) -> bool {
-        self.owner_gid == 0 && self.location == location::BAG
+        // TGUI_ItemList.UpdateItemDataInfo tests IsNullUniquePropId(OwnerPropId).
+        self.owner_gid == 0
     }
 }
 
@@ -78,6 +79,12 @@ impl Cost {
 }
 
 impl Wallet {
+    /// Credit a mission award only if the new balances fit A00A's signed fields.
+    pub fn credited(self, award: Cost) -> Option<Self> {
+        let add = |old: u32, amount| old.checked_add(amount).filter(|&v| v <= i32::MAX as u32);
+        Some(Self { ap: add(self.ap, award.tp)?, gp: add(self.gp, award.gp)?, mp: add(self.mp, award.mp)? })
+    }
+
     pub fn can_pay(&self, c: Cost) -> bool {
         self.ap >= c.tp && self.gp >= c.gp && self.mp >= c.mp
     }
@@ -106,13 +113,22 @@ pub struct MoneyFlowRow {
 
 /// Build the debit rows for a cost against the post-transaction wallet.
 pub fn debit_rows(cost: Cost, wallet: Wallet, reason: u8, now: i64, details: &str, commodity_ids: &[i32]) -> Vec<MoneyFlowRow> {
+    flow_rows(cost, wallet, reason, now, details, commodity_ids, -1)
+}
+
+/// Mission credits use the same currency IDs and post-transaction balances as the shop.
+pub fn credit_rows(award: Cost, wallet: Wallet, reason: u8, now: i64) -> Vec<MoneyFlowRow> {
+    flow_rows(award, wallet, reason, now, "", &[], 1)
+}
+
+fn flow_rows(cost: Cost, wallet: Wallet, reason: u8, now: i64, details: &str, commodity_ids: &[i32], sign: i32) -> Vec<MoneyFlowRow> {
     [(live::MONEY_TP, cost.tp, wallet.ap), (live::MONEY_GP, cost.gp, wallet.gp), (live::MONEY_MP, cost.mp, wallet.mp)]
         .into_iter()
         .filter(|(_, amount, _)| *amount > 0)
         .map(|(money_type, amount, current)| MoneyFlowRow {
             occurred_at: now,
             money_type,
-            number: -(amount.min(i32::MAX as u32) as i32),
+            number: sign * (amount.min(i32::MAX as u32) as i32),
             current,
             reason,
             details: details.to_string(),
