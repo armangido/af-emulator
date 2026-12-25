@@ -40,11 +40,12 @@ pub struct Client {
     /// A001 was sent and the profile publish waits for FF05.
     pub awaiting_ff05: bool,
     pub first_nickname: FirstNickname,
+    pub(crate) setting_crcs: Option<(u32, u32)>,
 }
 
 impl Client {
     pub fn new(uin: u32) -> Self {
-        Self { uin, session: None, awaiting_ff05: false, first_nickname: FirstNickname::No }
+        Self { uin, session: None, awaiting_ff05: false, first_nickname: FirstNickname::No, setting_crcs: None }
     }
 }
 
@@ -187,6 +188,8 @@ impl ZoneService {
         out.extend(rest.by_ref().take(n_props));
         out.push(self.player_info_frame(s, true)?);
         out.extend(rest);
+        self.store.sns_presence(c.uin, true, self.now().try_into().unwrap_or_default())?;
+        out.extend(self.settings_login(c)?);
         out.extend(self.sns_frames(s.state.uin)?);
         out.extend(self.mail_frames(s.state.uin)?);
         // GfxMovie_LoginLobby.DelayCheckTaskAcceptable needs the board before auto-accept.
@@ -208,6 +211,7 @@ impl ZoneService {
         if !resumed {
             return Ok(Vec::new());
         }
+        c.setting_crcs = None;
         self.ensure_session(c)?;
         self.after_res_login(c)
     }
@@ -275,6 +279,7 @@ impl ZoneService {
         match req.frame.cmd {
             lcmd::REQ_LOGIN => {
                 let r: login::ReqLogin = decode(body)?;
+                c.setting_crcs = Some((r.preference_crc, r.system_setting_crc));
                 eprintln!("[af-server] A000 uin={} sub_channel={:#x}", c.uin, r.sub_channel_id);
                 self.ensure_session(c)?;
                 self.after_res_login(c)
@@ -392,6 +397,7 @@ impl ZoneService {
             other if crate::achievements::ACHIEVEMENT_HANDLED.contains(&other) => self.handle_achievement(c, req),
             other if crate::missions::MISSION_HANDLED.contains(&other) => self.handle_mission(c, req),
             other if crate::teams::TEAMS_HANDLED.contains(&other) => self.handle_team(c, req),
+            other if crate::settings::SETTINGS_HANDLED.contains(&other) => self.handle_settings(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             other if crate::chat::CHAT_HANDLED.contains(&other) => self.handle_chat(c, req),
             other if crate::mail::MAIL_HANDLED.contains(&other) => self.handle_mail(c, req),

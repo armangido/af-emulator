@@ -32,7 +32,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
     })
 }
 
-fn valid_player_chat(chat: &ZN2C_ResChatCheck, nickname: &str) -> bool {
+pub(crate) fn valid_player_chat(chat: &ZN2C_ResChatCheck, nickname: &str) -> bool {
     // GfxMovie_Chat.ChatSend rejects empty text and sends AchiInChatData from
     // TGOnlineChatManager.GetAchievements. The metalib labels the other arms as system events.
     !nickname.is_empty()
@@ -43,7 +43,7 @@ fn valid_player_chat(chat: &ZN2C_ResChatCheck, nickname: &str) -> bool {
             .all(|p| matches!(p.chat_info, ChatInfo::AchieveForChat(_)))
 }
 
-fn chat_error(
+pub(crate) fn chat_error(
     chat: ZN2C_ResChatCheck,
     recipient_nickname: String,
     error_info: u32,

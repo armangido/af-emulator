@@ -279,7 +279,7 @@ impl Rooms {
 
     /// Remove `uin` from its room. Tells the others (A109, and A10C if the owner left) and
     /// drops an empty room. Returns the room id it left.
-    fn leave(&mut self, uin: u32, reason: u16) -> Result<Option<u64>> {
+    pub(crate) fn leave(&mut self, uin: u32, reason: u16) -> Result<Option<u64>> {
         let Some(id) = self.by_uin.remove(&uin) else { return Ok(None) };
         let Some(room) = self.rooms.get_mut(&id) else { return Ok(None) };
         let Some(pos) = room.members.iter().position(|m| m.uin == uin) else { return Ok(Some(id)) };
@@ -444,6 +444,9 @@ impl ZoneService {
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
         if let Err(e) = self.team_disconnect(uin) { eprintln!("[af-server] leaving party failed: {e}"); }
+        if let Err(e) = self.store.sns_presence(uin, false, self.now().try_into().unwrap_or_default()) {
+            eprintln!("[af-server] SNS logout failed: {e}");
+        }
         if let Err(e) = self.mission_disconnect(uin) {
             eprintln!("[af-server] mission checkpoint failed: {e}");
         }
@@ -456,10 +459,14 @@ impl ZoneService {
         {
             eprintln!("[af-server] uin {uin}: telling friends about the logout failed: {e}");
         }
-        // A404/A406 are live notifications (GfxMovie_Chat.OnChatReceivedBroadcast/P2P).
-        // Drop unread chat on disconnect so a new connection never inherits the old inbox.
+        // A401/A404/A406 are live chat. Unread A31A/A31C replay from the
+        // mailbox at login, so discard their in-flight copies as well.
         if let Some(outbox) = self.rooms.outbox.get_mut(&uin) {
-            outbox.retain(|f| !matches!(f.cmd, af_proto::chat::ZN2C_NtfChatBroadcast::CMD | af_proto::chat::ZN2C_NtfChatP2P::CMD));
+            use af_proto::{chat, settings};
+            outbox.retain(|f| !matches!(f.cmd,
+                settings::ZN2C_NtfChatSystem::CMD | chat::ZN2C_NtfChatBroadcast::CMD | chat::ZN2C_NtfChatP2P::CMD
+                | settings::ZN2C_ReqFriendDemand::CMD | settings::ZN2C_ResFriendDemand::CMD
+            ));
         }
         if let Err(e) = self.rooms.leave(uin, 0) {
             eprintln!("[af-server] uin {uin}: leaving room on disconnect failed: {e}");

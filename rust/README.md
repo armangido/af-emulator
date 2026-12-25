@@ -188,8 +188,7 @@ a room with an open fighter seat. Both identify the room's main and sub-channel.
 A direct A103 rechecks channel capacity and clan membership before moving the player.
 On a quick-game miss the client can start room creation. The zone infers
 reply order, generic refusal codes, first-free seat choice, flag matching and
-room ordering. Search has no remote-zone ranking or progression checks. A407
-remains disabled until the speaker debit can be verified.
+room ordering. Search has no remote-zone ranking or progression checks.
 
 ### Starting a match
 
@@ -343,7 +342,23 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
 `InviteeUin` of A14C.
 
-Not yet: gift requests to friends, closeness and ratings, QQ friends, friend cards.
+## Player settings and friend extras
+
+The zone saves preferences and system bindings (A135, A141) and returns A134
+at profile publication. Comparing both login CRCs and replaying the A366 expiry
+list are inferred. FF04 and match flags (A1FD) are saved separately. Skill
+selection (A13B) has no confirmed PH consumer and is only decoded.
+F203 controls personal record visibility. Team privacy is stored
+pending a verified team record path.
+
+The settings module also handles room owner kicks, idle players, name lookups,
+friend impressions and remarks, card lookups, gift requests and refusals. QQ
+lists use local contacts. The idle filter, impression indexing, presence times,
+mail replay and gift history visibility are inferred from PH client code.
+Card rewards, external invitations, zone transfers and live streams are unavailable.
+The zone validates file and analytics messages without acting on them. GM
+notifications grant no powers and the player listing returns an empty last page.
+Administration stays in the web panel.
 
 ## Chat
 
@@ -357,8 +372,10 @@ Channel broadcasts use the zone's single channel. Room and clan broadcasts use c
 membership. A whisper blocked by `rs_enemy` gets the same reply as an offline target,
 an inferred fallback because the scripts show only client-side blacklist filtering.
 
-GM commands, banned-word filtering, voice, paid/system broadcasts, clan speech bans
-and game-specific chat channels remain outside this implementation.
+Normal speaker chat (A407) requires a matching inventory item. Consuming one
+unit and sending A401 to other online zone players are inferred from the client's
+stack checks and chat callbacks. Other speaker types, GM chat, banned-word
+filtering, voice, clan speech bans and game-specific chat channels remain unavailable.
 
 ## Web site
 
@@ -420,5 +437,7 @@ The catalog supplies the price, contents and duration. Restarting the zone prese
 unclaimed gifts and unread notes. Each claim grants the items once.
 
 The exact native offline gift-blob format remains unverified. Unread present notes
-use A31E after the login mailbox and gift list. Gift demands, history trimming,
-system gifts and clan warehouse donations remain outside this implementation.
+use A31E after the login mailbox and gift list. A319–A31C handle requests and
+refusals without charging a wallet. The paid completion link is unverified.
+A50D hides eligible history for the requesting viewer and preserves unclaimed
+gifts. System gifts and clan warehouse donations remain outside this implementation.

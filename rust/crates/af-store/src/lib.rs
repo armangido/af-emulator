@@ -18,6 +18,7 @@ mod records;
 mod daily;
 pub use daily::DailyChange;
 mod matchmodes;
+pub mod settings;
 pub use clan::{Clan, ClanMember, ClanRequest};
 pub use friend::Contact;
 
@@ -134,6 +135,7 @@ impl Store {
         conn.execute_batch(records::SCHEMA)?;
         conn.execute_batch(daily::SCHEMA)?;
         conn.execute_batch(matchmodes::SCHEMA)?;
+        conn.execute_batch(settings::SCHEMA)?;
         Ok(Self { conn })
     }
 
