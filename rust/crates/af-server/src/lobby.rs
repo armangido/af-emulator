@@ -203,47 +203,50 @@ impl ZoneService {
             }
             lcmd::REQ_MAINCHNLLIST => {
                 let ip = local_ip(self.cfg.server.host);
-                Ok(vec![
-                    login::ResMainChnlList {
-                        result: err::ZONE_SUCC,
-                        // Type 0: advertising MainChnl_Rookie (1) triggers the client's level gate.
-                        channels: vec![login::MainChnlInfo {
-                            id: 1,
-                            kind: 0,
-                            name: "Local Channel".into(),
-                            capacity: 100,
-                            players: 1,
-                            dsa_ips: [ip; 3],
-                        }],
-                    }
-                    .frame()?,
-                ])
+                let channels = self
+                    .cfg
+                    .main_channels()
+                    .iter()
+                    .map(|m| login::MainChnlInfo {
+                        id: m.id,
+                        kind: m.kind.wire(),
+                        name: m.name.clone(),
+                        capacity: m.sub_capacity.saturating_mul(m.subs.len() as u32),
+                        players: m.subs.iter().map(|(id, _)| self.channel_players(*id)).sum(),
+                        dsa_ips: [ip; 3],
+                    })
+                    .collect();
+                Ok(vec![login::ResMainChnlList { result: err::ZONE_SUCC, channels }.frame()?])
             }
             lcmd::REQ_DETAILEDMAINCHNLLIST => Ok(vec![login::ResDetailedMainChnlList { result: err::ZONE_SUCC }.frame()?]),
             lcmd::REQ_ZONECHANNEL_LIST => {
-                let main = Reader::new(body).i32().unwrap_or(1);
+                // C2ZN_ReqZoneChannelList.MainChannelId; one ZoneChannelInfo per main channel. Every
+                // main channel points at this zone, so GfxMovie_ChanelList.EnterChannelByIndex sees the
+                // same host and port and sends A12E (switch local channel), not A130 (switch zone).
+                let main = Reader::new(body).i32().unwrap_or(0);
                 let host = self.cfg.server.host;
-                Ok(vec![
-                    login::ResZoneChannelList {
-                        is_last_pkg: true,
-                        zones: vec![login::ZoneChannelInfo {
-                            main_channel_id: if main > 0 { main as u32 } else { 1 },
-                            ipv4: local_ip(host),
-                            domain: host.to_string(),
-                            port: self.cfg.network.zone_port,
-                            channels: vec![login::ChannelInfo {
-                                id: 1,
-                                name: "Local Subchannel".into(),
-                                capacity: 100,
-                                players: 1,
-                                nm_players: 1,
-                                ..Default::default()
-                            }],
-                            false_channels: Vec::new(),
-                        }],
-                    }
-                    .frame()?,
-                ])
+                let all = self.cfg.main_channels();
+                let pick: Vec<_> = all.iter().filter(|m| i32::from(m.id) == main).collect();
+                let pick = if pick.is_empty() { all.iter().collect() } else { pick };
+                let zones = pick
+                    .into_iter()
+                    .map(|m| login::ZoneChannelInfo {
+                        main_channel_id: u32::from(m.id),
+                        ipv4: local_ip(host),
+                        domain: host.to_string(),
+                        port: self.cfg.network.zone_port,
+                        channels: m
+                            .subs
+                            .iter()
+                            .map(|(id, name)| {
+                                let players = self.channel_players(*id);
+                                login::ChannelInfo { id: *id, name: name.clone(), capacity: m.sub_capacity, players, nm_players: players, ..Default::default() }
+                            })
+                            .collect(),
+                        false_channels: Vec::new(),
+                    })
+                    .collect();
+                Ok(vec![login::ResZoneChannelList { is_last_pkg: true, zones }.frame()?])
             }
             lcmd::REQ_PLMATCHSEASONTIME => Ok(vec![login::ResPlMatchSeasonTime::default().frame()?]),
             lcmd::REQ_CLMATCHSEASONTIME => Ok(vec![login::ResClMatchSeasonTime::default().frame()?]),

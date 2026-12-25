@@ -62,6 +62,8 @@ pub struct ZoneService {
     pub pending: friends::Pending,
     /// Connected players whose profile has published their mailbox.
     mail_ready: std::collections::HashSet<u32>,
+    /// The sub-channel each connected player last switched to (A12E).
+    pub channel_of: std::collections::HashMap<u32, u32>,
 }
 
 fn system_now() -> i64 {
@@ -85,7 +87,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default() }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default() }
     }
 
     pub(crate) fn now(&self) -> i64 {
