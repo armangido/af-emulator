@@ -21,6 +21,7 @@ pub mod mission;
 pub mod records;
 pub mod room;
 pub mod room_extras;
+pub mod settings;
 pub mod verify;
 
 pub use login::*;

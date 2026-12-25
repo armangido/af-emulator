@@ -31,6 +31,7 @@ const ZONE_SPECS: &[&[Spec]] = &[
     crate::clan::CLAN2_SPECS,
     crate::expiry::EXPIRY_SPECS,
     crate::friend::FRIEND_SPECS,
+    crate::settings::SETTINGS_SPECS,
     crate::mission::MISSION_SPECS,
     crate::match_results::MATCH_RESULTS_SPECS,
     crate::records::RECORDS_SPECS,
@@ -52,6 +53,9 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
     crate::expiry::EXPIRY_MACROS,
     crate::friend::FRIEND_MACROS,
     crate::friend::FRIEND_ENUM_MACROS,
+    crate::settings::SETTINGS_MACROS,
+    crate::settings::SETTINGS_VALUES,
+    crate::settings::enums::SETTINGS_VALUES,
     crate::mission::MISSION_MACROS,
     crate::mission::MISSION_ENUM_MACROS,
     crate::match_results::MATCH_RESULTS_MACROS,
@@ -204,6 +208,8 @@ mod tests {
                 // Native sizes of the unmodelled structs, from proto_c2zn.tdr.
                 let capacity = match n {
                     "Activity" => 258,
+                    // Chat unions have their own verifier outside ZONE_SPECS.
+                    "ChatPkg" => <crate::chat::ChatPkg as crate::TdrStruct>::SPEC.native_size,
                     "DetailedMainChnlInfo" => 315,
                     _ => 1,
                 };

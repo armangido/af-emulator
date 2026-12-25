@@ -123,7 +123,7 @@ fn cart_key(lines: impl IntoIterator<Item = (i32, u16)>) -> Vec<u8> {
     lines.into_iter().flat_map(|(id, index)| id.to_le_bytes().into_iter().chain(index.to_le_bytes())).collect()
 }
 
-fn insert_mail(conn: &Connection, msg: &NewMail<'_>) -> Result<u64> {
+pub(super) fn insert_mail(conn: &Connection, msg: &NewMail<'_>) -> Result<u64> {
     conn.execute(
         "INSERT INTO rs_mail_message(receiver, sender, sender_nickname, operator_id, content, sent_at) VALUES(?, ?, ?, ?, ?, ?)",
         params![msg.receiver, msg.sender, msg.sender_nickname, msg.operator_id, msg.content, msg.sent_at],
@@ -216,7 +216,10 @@ impl Store {
     }
 
     pub fn player_gifts(&self, uin: u32) -> Result<Vec<Gift>> {
-        let mut stmt = self.conn.prepare(&format!("{GIFTS} WHERE p.payer = ?1 OR p.receiver = ?1 ORDER BY g.id"))?;
+        let mut stmt = self.conn.prepare(&format!(
+            "{GIFTS} WHERE (p.payer = ?1 OR p.receiver = ?1)
+             AND NOT EXISTS (SELECT 1 FROM rs_hidden_gifts h WHERE h.uin=?1 AND h.gift=g.id) ORDER BY g.id"
+        ))?;
         Ok(stmt.query_map([uin], gift)?.collect::<rusqlite::Result<_>>()?)
     }
 

@@ -19,6 +19,7 @@ pub mod mail;
 mod match_results;
 pub mod missions;
 mod records;
+mod settings;
 pub mod net;
 pub mod rooms;
 pub mod tickets;

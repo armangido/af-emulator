@@ -19,8 +19,7 @@
 //!   Use the session UIN, configured IP, local flag 1 and default data on
 //!   quick misses. The TDR names ZONE_NO_SELECTED_ROOM_FOUND. The native client
 //!   checks only for success and does not single out that particular failure.
-//! * A407 omitted. GfxMovie_Chat.CheckSpeakerNum establishes a purchase offer,
-//!   but TGAvatarChar_Data.GetSpeakerNum does not establish the debit.
+//! * A407 is handled in settings. The normal speaker debit is inferred there.
 
 use af_proto::Message;
 use af_proto::ids::err;

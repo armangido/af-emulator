@@ -65,7 +65,7 @@ impl ZoneService {
     }
 
     // GfxMovie_PlayerDetailInfo.bIsFriendOrTeammate checks the viewer's friend and team lists.
-    fn friend_or_teammate(&self, viewer: u32, subject: u32) -> Result<bool> {
+    pub(crate) fn friend_or_teammate(&self, viewer: u32, subject: u32) -> Result<bool> {
         if self.store.is_friend(viewer, subject)? {
             return Ok(true);
         }
@@ -109,6 +109,11 @@ impl ZoneService {
                 let mut reply = profile!(C2ZN_ReqPlayerPLRecord, ZN2C_ResPlayerPLRecord, false);
                 if reply.result == err::ZONE_SUCC {
                     let subject = u32::try_from(reply.player_uin).expect("validated profile UIN");
+                    // F203 0x14baf58, GfxMovie_PlayerDetailInfo.OnResGetSingleMatchData.
+                    // INFERRED: private overrides the visibility byte on personal records.
+                    if let Some(private) = self.store.match_private(subject, 0)? {
+                        reply.pm_record.is_available = u8::from(!private);
+                    }
                     if reply.pm_record.is_available != 1 && subject != c.uin && !self.friend_or_teammate(c.uin, subject)? {
                         reply = ZN2C_ResPlayerPLRecord {
                             result: reply.result,
