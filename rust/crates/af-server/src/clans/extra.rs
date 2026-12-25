@@ -20,8 +20,12 @@
 //! * Badge Type follows the UI subtype, obtain time is Unix seconds, GID is the
 //!   persistent row ID, and 0/-1 clear a packed slot. Use the existing clan level.
 //! * recruiting shows named online nonmembers by UIN, no personal rank. Contribution
-//!   history is empty until a source of awards exists. Expand and pray have no traced
-//!   prices. Refuse both. Expansion is captain-only. No renewable PH badge rows.
+//!   history is empty until a source of awards exists. No renewable PH badge rows.
+//!
+//! INFERRED: apply the TeamRoom Flash expansion permission to the paying
+//! caller, treat pending dismissal as frozen, reuse the clan TP debit sequence.
+//! NOT DERIVED: TGame 0x158b23d reads a converted team member's +0x48.
+//! No verified wire mapping for expansion B01D, prayer eligibility or reset time.
 
 use super::*;
 use af_game::{Cost, debit_rows};
@@ -80,7 +84,9 @@ fn permitted(cmd: u16, role: u8) -> bool {
         | C2ZN_ReqFindBackClanSafeCode::CMD
         | C2ZN_ReqModClanCertifiedMail::CMD => rights & (1 << 15) != 0,
         C2ZN_ReqClanCaptainNotice::CMD => (1..3).contains(&rank),
-        C2ZN_ReqExpandClan::CMD => role == clan_role::CAPTAIN,
+        // TeamRoom GFX 230840..230899, 442533..442610, 444389..444466:
+        // disable ExpansionTeam_btn for Position > TeamMember or bFreeze.
+        C2ZN_ReqExpandClan::CMD => (1..=5).contains(&rank),
         _ => rank != 0,
     }
 }
@@ -249,18 +255,20 @@ impl ZoneService {
         }
         let (label, reason, ids) = match purchase {
             Purchase::Rename(_) => ("Clan rename", update_reason::TPBALANCE, vec![]),
+            Purchase::Expand { .. } => ("Clan expansion", update_reason::TPBALANCE, vec![]),
             Purchase::Notice { .. } => ("Clan notice", CLAN_GP, vec![]),
             Purchase::Badge { commodity, .. } => {
                 ("Clan badge", update_reason::BUY, vec![commodity])
             }
         };
+        let rename = matches!(purchase, Purchase::Rename(_));
         let rows = debit_rows(cost, after, EMONEYFLOW_CLANCONSUME, self.now(), label, &ids);
         if !self
             .store
             .buy_for_clan(id, c.uin, purchase, before, after, &rows)?
         {
             return Ok((
-                if cost.tp > 0 {
+                if rename {
                     CLAN_ERR_UPDATE_NAME_FAIL
                 } else {
                     clan_err::FAIL
@@ -578,21 +586,45 @@ impl ZoneService {
                 }
                 .frame()?
             }
-            // GfxMovie_TeamRoom.ReqExtendTeam / TGOnlineTeamData.OnResExtendTeam:
-            // absolute new maximum. No PH expansion price found.
+            // TeamRoom.ExpansionTeamPanel -> GfxMovie_TeamRoom.ReqExtendTeam
+            // -> TGUI_TeamMemberList.ReqExtendTeam. TGame 0x156242c..0x156247d
+            // sends B025 with the absolute total. TGOnlineTeamData.OnResExtendTeam
+            // applies that total on CLAN_ERR_SUCC. TGOnlineShopData.bCheckEnoughMoney
+            // identifies GfxMovie_TeamRoom.OnConfigUI's GamePoint as TP.
             C2ZN_ReqExpandClan::CMD => {
                 let r: C2ZN_ReqExpandClan = decode(body)?;
+                let total = r.total_player_count;
                 let result = if !owner(r.uin) {
                     denied
-                } else if self
-                    .store
-                    .clan(id)?
-                    .is_none_or(|clan| r.total_player_count <= clan.max_members)
-                    || usize::from(r.total_player_count) > MAX_CLAN_PLAYERS_COUNT
-                {
-                    CLAN_ERR_INVALID_MEMBER_COUNT
+                } else if let Some(clan) = self.store.clan(id)? {
+                    let previous = clan.max_members;
+                    if total <= previous || usize::from(total) > MAX_CLAN_PLAYERS_COUNT {
+                        CLAN_ERR_INVALID_MEMBER_COUNT
+                    } else if clan.dismiss_at != 0 {
+                        clan_err::FAIL
+                    } else if let Some(tp) = self.catalog.gamedata.expansion_cost(previous, total) {
+                        let (result, updates) = self.pay_clan(
+                            c,
+                            id,
+                            Purchase::Expand {
+                                previous,
+                                total,
+                                role,
+                            },
+                            Cost {
+                                tp,
+                                ..Default::default()
+                            },
+                            CLAN_ERR_EXPAND_NO_MONEY,
+                        )?;
+                        tail = updates;
+                        result
+                    } else {
+                        // NOT DERIVED: unknown movie revision. Never debit without a quote.
+                        CLAN_ERR_EXPAND_NO_MONEY
+                    }
                 } else {
-                    CLAN_ERR_EXPAND_NO_MONEY
+                    clan_err::NO_CLAN
                 };
                 ZN2C_ResExpandClan {
                     result,
@@ -693,8 +725,9 @@ impl ZoneService {
                 };
                 ZN2C_ResSetClanBadge { result }.frame()?
             }
-            // GfxMovie_TeamRoom.PrayBtnClicked / OnResTeamPray. No verified
-            // cost, grant or next time. Use generic failure, not a fake cooldown.
+            // GfxMovie_TeamRoom.PrayBtnClicked / OnResTeamPray. TGTeamSystem.int
+            // PrayHelpTip supplies tier rewards and days. NOT DERIVED: trusted
+            // personal reputation and NextTeamPrayTime. Never pay the placeholder level.
             C2ZN_ReqPray::CMD => {
                 let r: C2ZN_ReqPray = decode(body)?;
                 let result = if owner(r.uin) { clan_err::FAIL } else { denied };

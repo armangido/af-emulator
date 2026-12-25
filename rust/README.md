@@ -343,9 +343,18 @@ delivery order, recruit filtering, role bit interpretation and UTC quota reset a
 Notices reach online members only. Mutes are exposed to the client and block board posts.
 The clan chat relay does not yet enforce mutes.
 
-B011/B012 have IDs without layouts. Expansion and prayer return errors because their
-prices are unknown. Permanent badges cannot be renewed. Personal history has five empty
-slots until contributions are recorded.
+B025/B026 expansion costs 10 AP (TP on the wire) per additional slot up to 1,000.
+The caller pays. The server follows the PH TeamRoom button permissions for full
+members through captain and treats pending dismissal as frozen. The expansion,
+wallet debit and Consumer List row commit together. The quote requires the verified
+TeamRoom movie in `CookedPC/UI/TGUI_Movies.upk`, its PH currency label and the
+team config. Other members see the updated limit on their next clan read.
+
+`af_catalog::gamedata` also reads the rank, chest, lottery, gift, friend card,
+team and prayer tables. Display values alone cannot authorize payouts. Prayer
+needs trusted personal reputation and a server cooldown. B011/B012 have IDs
+without layouts. Permanent badges cannot be renewed. Personal history has five
+empty slots until contributions are recorded.
 
 ### Match groups, sub-teams and warehouse
 
