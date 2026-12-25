@@ -512,4 +512,35 @@ mod tests {
         assert_eq!(parse_nickname(&tdr).as_deref(), Some("Sofia"));
         assert_eq!(parse_nickname(b"Sofia\0").as_deref(), Some("Sofia"));
     }
+
+    /// Each zone command is owned by one module: the dispatch above takes the first list that matches, so a command in two
+    /// lists would silently skip the second handler.
+    #[test]
+    fn no_command_is_handled_twice() {
+        let lists: &[(&str, &[u16])] = &[
+            ("lobby", super::LOBBY_HANDLED),
+            ("daily", crate::daily::DAILY_HANDLED),
+            ("records", crate::records::RECORDS_HANDLED),
+            ("matchmodes", crate::matchmodes::MATCHMODES_HANDLED),
+            ("match_results", crate::match_results::MATCH_RESULTS_HANDLED),
+            ("room_extras", crate::rooms::room_extras::ROOM_EXTRAS_HANDLED),
+            ("rooms", crate::rooms::ROOM_HANDLED),
+            ("clans", crate::clans::CLAN_HANDLED),
+            ("achievements", crate::achievements::ACHIEVEMENT_HANDLED),
+            ("missions", crate::missions::MISSION_HANDLED),
+            ("teams", crate::teams::TEAMS_HANDLED),
+            ("settings", crate::settings::SETTINGS_HANDLED),
+            ("friends", crate::friends::FRIEND_HANDLED),
+            ("chat", crate::chat::CHAT_HANDLED),
+            ("mail", crate::mail::MAIL_HANDLED),
+        ];
+        let mut owner = std::collections::HashMap::new();
+        for (name, cmds) in lists {
+            for c in *cmds {
+                if let Some(prev) = owner.insert(*c, *name) {
+                    panic!("command {c:#06x} is in both {prev} and {name}");
+                }
+            }
+        }
+    }
 }
