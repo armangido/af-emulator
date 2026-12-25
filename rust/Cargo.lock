@@ -111,6 +111,7 @@ dependencies = [
  "af-store",
  "af-tdr",
  "getrandom",
+ "rusqlite",
  "sha2",
  "thiserror",
 ]

@@ -1,7 +1,7 @@
 # af-server (Rust rewrite)
 
-This folder is the Rust rewrite of the Python emulator in `server/`. It is being built in
-milestones; the Python server stays in place until the Rust one reaches parity.
+This folder is the Assault Fire PH server, a Rust rewrite of the earlier Python emulator (kept on the `legacy/python-final` branch). It is built in
+milestones.
 
 **Milestone 1: inventory and shop.** Equip, take off, drop, item expiry, durability repair,
 time extension and Mall purchases, persisted in the same SQLite database the Python server uses.
@@ -108,7 +108,7 @@ crates/af-proto    message structs + IDs, verified against the metalib
 crates/af-config   server.toml
 crates/af-catalog  encrypted item, commodity and achievement library reader
 crates/af-game     player state, inventory, renew, shop rules (pure logic)
-crates/af-store    SQLite, schema-compatible with server/player_db.py
+crates/af-store    SQLite, schema-compatible with the Python server's database
 crates/af-net      login and connection: AUTH/AP, DIR, TACC role query, TPDU, ciphers, sessions
 crates/af-server   zone and lobby handlers, TCP listeners, `af-server` CLI
 ```
@@ -131,7 +131,7 @@ cargo run --release -p af-server -- serve   --config server.toml
 `APClient.dat` (the same `PRIVATE.PEM` the Python server uses). Logins check the `accounts` table;
 existing website registrations work unchanged.
 
-`check` verifies the protocol, loads both catalogs and opens the database. `dry-run` plays a
+`check` verifies the protocol and loads both catalogs without opening the player database. `dry-run` plays a
 scripted session for a fresh in-memory player: take off and re-equip the starter shotgun, switch
 backpacks, buy a GP durability weapon, wear it down, repair it, buy an MP time-limited weapon,
 extend it, then drop the first weapon.
@@ -160,12 +160,25 @@ The client encrypts its UDP link with whatever key the lobby sends (TGame.exe so
 player's name, camp, experience and items on the Linux server first; the protocol is described in that file. Start and
 late join fail when the server does not confirm. A player who joins the same match again keeps the key. The clan name is not sent yet.
 Without a secret everybody gets `key` or `key_file` (all zeros by default), which fits the Windows dedicated-server path of the
-Python server and a Linux server with open login. The server runs the map it was started with; the room's map
-choice is not passed to it yet.
+Python server and a Linux server with open login. A new match also sends the
+room's mode, map, flags and player limit. The Linux server's lobby manager (`tools/afph/afph_lobbies.py`) starts an own match for
+each room with them and answers with its UDP port, which goes to the clients. A single server ignores them and plays its own map.
 
 Inferred, not read from the game: A10B is followed by A105 for the creator (Python live result),
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
 `EPlayerState_*` value.
+
+## Match results
+
+The zone handles common-room quit (A117–A119), successful loading (A11C/A11D), and
+return to the waiting room (A122). A failed load updates the seat with A119. The zone
+infers the notification order and releases the room's join tickets after its last
+active seat leaves. `match_results.rs` cites the client functions for each message.
+
+Normal settlement needs the stock Linux server's result feed. `TGGame.EndGame` calls
+`TGOnlineDS.SendGameOverReport`, and the client scoreboard receives A11B. The Linux
+report connection and reward formulas are unverified. Scoreboard settlement, player
+statistics, and XP and GP changes are pending.
 
 ## Clans
 
@@ -209,7 +222,26 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
 `InviteeUin` of A14C.
 
-Not yet: gift requests to friends, friend messages, closeness and ratings, QQ friends, friend cards.
+Not yet: gift requests to friends, closeness and ratings, QQ friends, friend cards.
+
+## Chat
+
+The PH Rust zone handles channel, room and clan ("Team") broadcasts (A403/A404) and
+stranger, friend and clan-member whispers (A405/A406). Senders get A408 on success or
+A402 on failure. The generated layouts and wire values come from `proto_c2zn.tdr`.
+`TGOnlineClient`, `TGOnlineChatManager`, the two chat movies and `GfxMovie_FriendWhisper`
+show how the PH client submits messages and displays replies.
+
+Channel broadcasts use the zone's single channel. Room and clan broadcasts use current
+membership. A whisper blocked by `rs_enemy` gets the same reply as an offline target,
+an inferred fallback because the scripts show only client-side blacklist filtering.
+
+GM commands, banned-word filtering, voice, paid/system broadcasts, clan speech bans
+and game-specific chat channels remain outside this implementation.
+
+## Web site
+
+`crates/af-server/src/web.rs` serves a registration page (`/register`) and an admin panel (`/admin`) next to the game listeners, configured in `[web]`. Registration uses the same account rules and verifiers as `account-create` and stores the visitor's address; the admin panel lists the server's state and accounts and can create accounts, set passwords and disable or enable logins (the `status` column the AUTH check already reads). Per player it edits the wallet, adds Mall commodities to storage (`af_game::shop::build_commodity_props`, as a purchase does), removes items (`Inventory::remove_tree`, as drop and expiry do) and sends operator gifts; wallet and item edits are refused while the UIN is in `ZoneService::online`, since the connection's own `PlayerState` is saved over the database. Operator gifts are rows in `rs_mail_purchase`/`rs_mail_gift` with the receiver as payer (the table needs a real profile) and the chosen sender name as `payer_nickname`, so they arrive through the existing A007 gift list and A008 claim; they are pushed at once to an online receiver. That the client shows such a gift as received from that name follows from `UpdateGiftList` reading `PayerNickName` and `Type`, not from a live test. Every panel change and registration goes to `rs_admin_log` (`af-store/src/admin.rs`) with what is needed to undo it; undo refuses when the current state no longer matches what was logged. `registration_access` and `admin_access` (`local`, `lan`, `any`) are checked against each visitor's address; both default to `local`. The admin panel stays off without a password, uses an HttpOnly SameSite=Strict cookie and a per-session form token, and locks an address out after 5 wrong passwords. Plain HTTP with std only, no extra dependencies.
 
 ## Achievements and player cards
 
@@ -235,4 +267,21 @@ is set. There is no monthly reset or activity-day eligibility rule yet. See
 ## Next milestones
 
 1. Pass the room's map and players to the dedicated server, match results.
-2. Friends, clans, nickname change, development web, then retire `server/`.
+2. Nickname change and the systems listed as not done above.
+
+## Mail and gifts
+
+Friend notes (A329/A32A) are saved in SQLite and published in the recipient's next
+lobby profile (AB02). AB04 marks selected mail as read and AB03 deletes it.
+The PH client enables friend notes at 50 intimacy. The current Rust friends service
+reports stored intimacy and has no gameplay path that increases it.
+
+Set `[features] enable_gifts = true` to enable catalog gifts for eligible friends.
+A505/A506 saves a paid gift, A007 publishes its history, A31D/A31E carries the
+optional note, and A507/A508 claims the item through the recipient's inventory.
+The catalog supplies the price, contents and duration. Restarting the zone preserves
+unclaimed gifts and unread notes. Each claim grants the items once.
+
+The exact native offline gift-blob format remains unverified. Unread present notes
+use A31E after the login mailbox and gift list. Gift demands, history trimming,
+system gifts and clan warehouse donations remain outside this implementation.

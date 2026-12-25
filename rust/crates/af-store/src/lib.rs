@@ -4,13 +4,15 @@
 //! profile + wallet + full inventory replacement + new money-flow rows commit together.
 
 use af_game::{MoneyFlowRow, PlayerState, Prop, Wallet};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod achievement;
+pub mod admin;
 pub mod clan;
 pub mod friend;
+pub mod mail;
 pub use clan::{Clan, ClanMember, ClanRequest};
 pub use friend::Contact;
 
@@ -121,6 +123,8 @@ impl Store {
         conn.execute_batch(clan::CLAN_SCHEMA)?;
         conn.execute_batch(friend::FRIEND_SCHEMA)?;
         conn.execute_batch(achievement::SCHEMA)?;
+        conn.execute_batch(mail::MAIL_SCHEMA)?;
+        conn.execute_batch(admin::ADMIN_SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -177,13 +181,13 @@ impl Store {
 
     /// Persist the whole player state plus new money-flow rows atomically.
     pub fn save_player(&mut self, st: &PlayerState, moneyflow: &[MoneyFlowRow], reason: &str) -> Result<()> {
-        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::write_player(&tx, st, moneyflow, reason)?;
         tx.commit()?;
         Ok(())
     }
 
-    fn write_player(tx: &rusqlite::Transaction<'_>, st: &PlayerState, moneyflow: &[MoneyFlowRow], reason: &str) -> Result<()> {
+    fn write_player(tx: &Transaction<'_>, st: &PlayerState, moneyflow: &[MoneyFlowRow], reason: &str) -> Result<()> {
         if st.uin < 10001 {
             return Err(StoreError::Invalid(format!("uin {} below 10001", st.uin)));
         }
