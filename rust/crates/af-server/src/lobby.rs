@@ -383,6 +383,7 @@ impl ZoneService {
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
             other if crate::achievements::ACHIEVEMENT_HANDLED.contains(&other) => self.handle_achievement(c, req),
             other if crate::missions::MISSION_HANDLED.contains(&other) => self.handle_mission(c, req),
+            other if crate::teams::TEAMS_HANDLED.contains(&other) => self.handle_team(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             other if crate::chat::CHAT_HANDLED.contains(&other) => self.handle_chat(c, req),
             other if crate::mail::MAIL_HANDLED.contains(&other) => self.handle_mail(c, req),

@@ -264,8 +264,29 @@ Inferred: member status values (0 offline, 1 online, the client's `FriendStateTy
 dismissal, new clans hold 50 players and recruit with approval, and which side of
 `NtfRefreshPlayer` is the target.
 
-Not yet: badges for sale, clan matches and team groups, clan warehouse, merging, renaming, safe
+Not yet: badges for sale, clan match scheduling and team groups, clan warehouse, merging, renaming, safe
 code and mail changes, prayer and contribution.
+
+## Parties and room allocation
+
+The zone handles 57 PH client commands in `crates/af-server/src/teams` and
+`teams.rs`. Personal (10xx), bounty (120x–124x), clan (128x–12Ax) and Mode Guide
+(13xx) parties support invitations, membership, readiness, matching, game status
+and dismissal. Party state lasts for the connection. The membership limits and
+notification recipients are inferred from the PH screens and native callbacks.
+
+A3A0 and Mode Guide can launch a single explicit map with the configured
+dedicated server. The zone reserves a private room and uses the existing ticket
+path for each player's A3A5. The roster size and room seat rules are local
+defaults. A3A3 cancels a pending solo request. A3A7 is decoded without selecting
+a region. A3A8 releases the player's Mode Guide reservation.
+
+Competitive requests omit the world map. Those and multi-map searches remain
+cancellable until an authoritative selector supplies an assignment through
+`assign_team_match` or `assign_room_map`. No selector is connected. Competitive
+F107 delivery is tested with explicit assignments. Composite mode resolution,
+opponent selection, competitive eligibility, bounty billing and rewards remain
+open. The server does not guess a rotation or charge the player.
 
 ## Friends
 

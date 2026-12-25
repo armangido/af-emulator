@@ -14,6 +14,7 @@ pub mod boot;
 pub mod chat;
 pub mod clans;
 pub mod friends;
+pub mod teams;
 pub mod lobby;
 pub mod mail;
 mod match_results;
@@ -65,6 +66,7 @@ pub struct ZoneService {
     pub clock: fn() -> i64,
     /// Match rooms on this zone.
     pub rooms: rooms::Rooms,
+    teams: teams::Teams,
     /// UINs with a live zone connection.
     pub online: std::collections::HashSet<u32>,
     /// Friend requests and room invites waiting for an answer.
@@ -97,7 +99,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default(), mission_since: Default::default() }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), teams: Default::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default(), mission_since: Default::default() }
     }
 
     pub(crate) fn now(&self) -> i64 {

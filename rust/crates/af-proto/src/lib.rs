@@ -11,6 +11,7 @@ pub mod chat;
 pub mod clan;
 pub mod expiry;
 pub mod friend;
+pub mod teams;
 pub mod geo;
 pub mod ids;
 pub mod login;

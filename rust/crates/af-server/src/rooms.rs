@@ -11,6 +11,7 @@
 //! * `ZN2C_NtfSetReady.ReadyState` carries the `EPlayerState_*` value.
 
 pub(crate) mod room_extras;
+mod allocation;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -189,6 +190,7 @@ fn display_id(id: u64) -> i16 {
 #[derive(Debug, Default)]
 pub struct Rooms {
     rooms: BTreeMap<u64, Room>,
+    allocations: BTreeMap<u64, Room>,
     by_uin: HashMap<u32, u64>,
     next_id: u64,
     outbox: HashMap<u32, Vec<AppFrame>>,
@@ -339,13 +341,13 @@ impl ZoneService {
         };
         // A single Linux server runs one match, and a new match removes the tickets of the old one. With a lobby manager every
         // match has its own port.
-        if self.rooms.rooms.values().any(|r| r.id != id && r.playing && r.tickets.as_ref().is_some_and(|t| t.port.is_none()) && r.members.iter().any(|m| m.state == player::STATE_IN_MATCH)) {
+        if self.rooms.rooms.values().chain(self.rooms.allocations.values()).any(|r| r.id != id && r.playing && r.tickets.as_ref().is_some_and(|t| t.port.is_none()) && r.members.iter().any(|m| m.state == player::STATE_IN_MATCH)) {
             eprintln!("[af-server] room {id}: the dedicated server is used by another room");
             return None;
         }
         let host = if cfg.host.is_empty() { self.cfg.server.host.to_string() } else { cfg.host.clone() };
         let (port, now) = (cfg.lobby_port, (self.clock)());
-        let room = self.rooms.rooms.get_mut(&id)?;
+        let room = self.rooms.rooms.get_mut(&id).or_else(|| self.rooms.allocations.get_mut(&id))?;
         let mut players = Vec::new();
         for m in room.members.iter().filter(|m| uins.contains(&m.uin)) {
             let state = match self.store.load_player(m.uin) {
@@ -427,6 +429,7 @@ impl ZoneService {
 
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
+        if let Err(e) = self.team_disconnect(uin) { eprintln!("[af-server] leaving party failed: {e}"); }
         if let Err(e) = self.mission_disconnect(uin) {
             eprintln!("[af-server] mission checkpoint failed: {e}");
         }
