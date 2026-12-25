@@ -61,6 +61,7 @@ impl Store {
                         gain_type: r.get(8)?,
                         obtained_at: r.get(9)?,
                         expires_at: r.get(10)?,
+                        stack: 1,
                     },
                 ))
             })?
@@ -187,6 +188,7 @@ mod tests {
             gain_type: 0,
             obtained_at: 1,
             expires_at: 0,
+            stack: 1,
         };
         state.props.push(item.clone());
         db.save_player(&state, &[], "test").unwrap();

@@ -490,6 +490,7 @@ fn add_item(z: &mut ZoneService, c: &mut Client, hours: i32) -> u64 {
         } else {
             0
         },
+        stack: 1,
     });
     z.store.save_player(&s.state, &[], "test").unwrap();
     s.ids.to_wire(gid)
