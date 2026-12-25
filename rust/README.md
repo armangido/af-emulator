@@ -291,7 +291,7 @@ Handled (`crates/af-server/src/clans.rs`): create, name check, search, rank list
 join page shows), recruit list and recruit settings, details, members, another clan's summary,
 join (public joins at once, "check" clans queue a request), approve list and approval, invite and
 accept, fire, promote and demote, quit, captain transfer, bulletin, introduction, dismiss, player
-clan names, and empty team groups, sub-teams, badges, messages and news. Members who are online get
+clan names and empty news. Members who are online get
 `ZN2C_NtfRefreshPlayer`, invites and approvals as they happen. A player's clan goes out in
 `NtfPlayerInfo.ClanID` at login. Clans live in the `rs_clan*` tables beside the Python server's own.
 
@@ -299,8 +299,44 @@ Inferred: member status values (0 offline, 1 online, the client's `FriendStateTy
 dismissal, new clans hold 50 players and recruit with approval, and which side of
 `NtfRefreshPlayer` is the target.
 
-Not yet: badges for sale, clan match scheduling and team groups, clan warehouse, merging, renaming, safe
-code and mail changes, prayer and contribution.
+### Clan management
+
+`clans/extra.rs` handles board posts and deletions, captain notices, recruit candidates,
+mutes, renaming, safe codes and certified mail, permanent badge purchases and selection,
+and the personal contribution query. Existing clan reads include board contents, mutes and
+packed badges. Clan codes use salted verifiers. Opening an older database converts existing
+nonempty plaintext codes. Back up the database before upgrading.
+
+PH package defaults and scripts price renames at 10 TP per current member, notices at
+50 GP per other member and the 40 permanent badge offers at 1 GP each. The wallet,
+Consumer List entry and clan change commit together. The board policy, refresh payloads,
+delivery order, recruit filtering, role bit interpretation and UTC quota reset are inferred.
+Notices reach online members only. Mutes are exposed to the client and block board posts.
+The clan chat relay does not yet enforce mutes.
+
+B011/B012 have IDs without layouts. Expansion and prayer return errors because their
+prices are unknown. Permanent badges cannot be renewed. Personal history has five empty
+slots until contributions are recorded.
+
+### Match groups, sub-teams and warehouse
+
+`clans/groups.rs` handles match group invitations, roster management, sub-teams,
+type-zero QTalk binding and captain handover with receiver confirmation. Temporary
+groups and pending offers are connection-local. Permanent rosters, sub-team assignments
+and room settings survive restart. The match service can read `Store::clan_group`,
+`clan_group_of` and `clan_group_list`. Rank and match statistics remain empty.
+
+The PH defaults specify five to eight players for group creation. Mandatory consent
+from the exact temporary roster, allocation of local IDs, notification delivery and
+some permission checks are inferred. No group creation fee was established. Combine
+requests fail without a quote because the client supplies only a display multiplier.
+
+The warehouse transfers individual droppable items and saves inventory and stock
+together. Role thresholds use PH script posts. Room numbering, default leader access
+and inventory notification order are inferred. The existing level-one clan opens
+the mall and one storage room. Moves require two unlocked storage rooms. Contribution
+pricing and rewards are unknown and remain zero. Dismissal with unexpired stock is
+blocked to avoid item loss. No shop, bundle or stack transfers are implemented.
 
 ## Parties and room allocation
 
@@ -440,4 +476,4 @@ The exact native offline gift-blob format remains unverified. Unread present not
 use A31E after the login mailbox and gift list. A319–A31C handle requests and
 refusals without charging a wallet. The paid completion link is unverified.
 A50D hides eligible history for the requesting viewer and preserves unclaimed
-gifts. System gifts and clan warehouse donations remain outside this implementation.
+gifts. System gifts remain outside this implementation.

@@ -549,7 +549,6 @@ mod tests {
             recruit_time: 0,
             introduction: String::new(),
             post: String::new(),
-            safe_code: String::new(),
             certified_mail: String::new(),
             created_at: 0,
             dismiss_at: 0,

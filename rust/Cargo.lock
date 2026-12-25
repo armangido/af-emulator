@@ -122,7 +122,11 @@ version = "0.1.0"
 dependencies = [
  "af-game",
  "af-proto",
+ "getrandom",
+ "hmac",
+ "pbkdf2",
  "rusqlite",
+ "sha2",
  "thiserror",
 ]
 
