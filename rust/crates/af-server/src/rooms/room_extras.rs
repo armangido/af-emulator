@@ -7,7 +7,7 @@
 //!   non-host edits, self-transfer or an in-match target. Use BADROOMID outside a
 //!   room and NAME_FAIL for empty names. GfxMovie_TGBase declares these result
 //!   values but no specific non-owner code. No profanity dictionary is available.
-//! * The same result/order conventions apply to A11E in rooms.rs. Seat moves use
+//! * The same result/order conventions apply to A11E in rooms/settings.rs. Seat moves use
 //!   the first free seat, preserve readiness and leave a repeated selection alone.
 //!   Reject invalid and in-match moves and mismatched list UINs with ZONE_ERR_FAIL.
 //! * Search all local channels in room ID order. Match positive IDs,
@@ -24,7 +24,7 @@
 use af_proto::Message;
 use af_proto::ids::err;
 use af_proto::login::wire_ip;
-use af_proto::room::{MatchSettings, NtfChangeMatchRoomCamp, player, room_err};
+use af_proto::room::{MatchSettings, player, room_err};
 use af_proto::room_extras::*;
 use af_tdr::frame::{AppFrame, ClientFrame};
 
@@ -52,7 +52,7 @@ impl ZoneService {
                 // Only A212 carries the new text, including for the sender.
                 let r: C2ZN_ReqRenameMatchRoom = decode(body)?;
                 let (result, notice) = self.edit_room(uin, |room| {
-                    if room.owner != uin {
+                    if !room.may_edit(uin) {
                         return Ok((err::ZONE_FAIL, None));
                     }
                     if r.new_room_name.is_empty() {
@@ -79,25 +79,7 @@ impl ZoneService {
                 // (0x15347f0, OnResChangePlayerMode). A10F applies the actual move
                 // (0x1533ae0 -> 0x152b690, OnNotifyPlayerChangeCampWith32).
                 let r: C2ZN_ReqChangePlayMode = decode(body)?;
-                let (result, notice) = self.edit_room(uin, |room| {
-                    let member = room.member(uin).expect("indexed room member");
-                    let old_seat = member.seat;
-                    if member.state == player::STATE_IN_MATCH || !matches!(r.play_mode, 0 | 1) {
-                        return Ok((err::ZONE_FAIL, None));
-                    }
-                    let fighter = r.play_mode == 0;
-                    if fighter == room.is_fighter(old_seat) {
-                        return Ok((err::ZONE_SUCC, None));
-                    }
-                    let seat = if fighter { room.free_fighter() } else { room.free_observer() };
-                    let Some(new_seat) = seat else {
-                        // TGOnlineChannelController.ZONE_ROOM_PLAYMODE_FULL (no seats in this mode).
-                        return Ok((result::ROOM_PLAYMODE_FULL, None));
-                    };
-                    let notice = NtfChangeMatchRoomCamp { old_seat, new_seat }.frame()?;
-                    room.member_mut(uin).expect("indexed room member").seat = new_seat;
-                    Ok((err::ZONE_SUCC, Some(notice)))
-                })?;
+                let (result, notice) = self.change_play_mode(uin, r.play_mode)?;
                 with_notice(ZN2C_ResChangePlayMode { result }, notice)
             }
             C2ZN_ReqSelectedRoomList::CMD => {
@@ -170,7 +152,7 @@ impl ZoneService {
         Ok((err::ZONE_SUCC, Some(frame)))
     }
 
-    fn edit_room(&mut self, uin: u32, edit: impl FnOnce(&mut Room) -> Result<(u16, Option<AppFrame>)>) -> Result<(u16, Option<AppFrame>)> {
+    pub(super) fn edit_room(&mut self, uin: u32, edit: impl FnOnce(&mut Room) -> Result<(u16, Option<AppFrame>)>) -> Result<(u16, Option<AppFrame>)> {
         let Some(&id) = self.rooms.by_uin.get(&uin) else {
             return Ok((room_err::BADROOMID, None));
         };

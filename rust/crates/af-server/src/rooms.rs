@@ -2,8 +2,8 @@
 //!
 //! Message layouts and IDs come from PH's `proto_c2zn.tdr` (see `af_proto::room`). What the
 //! metalib does not say, and is therefore inferred, is marked as such below:
-//! * the order A10B then A105 after a create (the Python server found it live; A106 alone was
-//!   ignored by the creator);
+//! * A10B then A105 after create (GfxMovie_CreateRoom.OnCreateRoomResult and
+//!   OnServerEnterRoom establish the callbacks, not exact zone ordering);
 //! * first-free ordering inside each camp, observer placement and rounding odd capacities
 //!   towards camp 1. The two banks of 16 are from PH's CheckCampPlayerCount.
 //! * Direct cross-channel room entry uses A12E admission rules, transferring
@@ -11,6 +11,7 @@
 //! * `ZN2C_NtfSetReady.ReadyState` carries the `EPlayerState_*` value.
 
 pub(crate) mod room_extras;
+mod settings;
 mod allocation;
 #[cfg(test)]
 mod dsm_tests;
@@ -22,7 +23,6 @@ use af_proto::ids::err;
 use af_proto::login::wire_ip;
 use af_proto::match_results::ZN2C_NtfSyncMatchRoomState;
 use af_proto::room::{cmd, player, room_err, *};
-use af_proto::room_extras::ZN2C_ResSetMatchSettings;
 use af_proto::{Message, TdrStruct};
 use af_tdr::frame::{AppFrame, ClientFrame};
 
@@ -533,7 +533,10 @@ impl ZoneService {
                 Ok(vec![ResMatchRoomList { result: err::ZONE_SUCC, flags: ROOM_LIST_FIRST | ROOM_LIST_LAST, rooms }.frame()?])
             }
             cmd::REQ_CREATEMATCHROOM => {
-                let r: ReqCreateMatchRoom = decode(body)?;
+                let mut r: ReqCreateMatchRoom = decode(body)?;
+                if let Err(code) = self.check_creation(uin, &mut r) {
+                    return Ok(vec![ResCreateMatchRoom(code).frame()?]);
+                }
                 let mut out = self.leave_first(uin)?;
                 eprintln!(
                     "[af-server] A10A uin={uin} name={:?} mode={:#x} map={} {:?} fighters={} observers={}",
@@ -580,52 +583,9 @@ impl ZoneService {
                 let result = if left.is_some() { err::ZONE_SUCC } else { room_err::BADROOMID };
                 Ok(vec![ResLeaveMatchRoom { result, reason: r.0 }.frame()?])
             }
-            cmd::REQ_CHANGEMATCHROOMCAMP => {
-                let r: ReqChangeMatchRoomCamp = decode(body)?;
-                let Some(&id) = self.rooms.by_uin.get(&uin) else {
-                    return Ok(vec![ResChangeMatchRoomCamp(room_err::BADROOMID).frame()?]);
-                };
-                let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
-                let old = room.member(uin).map_or(0, |m| m.seat);
-                let Some(new) = room.free_in(room.camp_seats(r.0)) else {
-                    return Ok(vec![ResChangeMatchRoomCamp(room_err::CHANNEL_ROOM_FULL).frame()?]);
-                };
-                if let Some(m) = room.member_mut(uin) {
-                    m.seat = new;
-                }
-                let ntf = NtfChangeMatchRoomCamp { old_seat: old, new_seat: new }.frame()?;
-                self.rooms.notify(id, Some(uin), &ntf);
-                Ok(vec![ResChangeMatchRoomCamp(err::ZONE_SUCC).frame()?, ntf])
-            }
-            cmd::REQ_SETREADYTOMATCH | REQ_SETREADYTOOBSERVE => {
-                let want = if req.frame.cmd == cmd::REQ_SETREADYTOMATCH { player::STATE_READY_TO_MATCH } else { STATE_READY_TO_OBSERVE };
-                let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(Vec::new()) };
-                let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
-                let Some(m) = room.member_mut(uin) else { return Ok(Vec::new()) };
-                // A second press takes the ready back.
-                m.state = if m.state == want { player::STATE_UNREADY } else { want };
-                let ntf = NtfSetReady { seat_index: m.seat, ready_state: m.state }.frame()?;
-                self.rooms.notify(id, Some(uin), &ntf);
-                Ok(vec![ntf])
-            }
-            cmd::REQ_SETMATCHSETTINGS => {
-                let r: ReqSetMatchSettings = decode(body)?;
-                // GfxMovie_MultiPlayerRoom.RequestRoomSettingsChange is host-only.
-                // A330 restores the authoritative settings on failure (TGame.exe
-                // 0x1536310, OnResSetMatchSettings). A11F drives OnRoomSettingsReturn.
-                let Some(&id) = self.rooms.by_uin.get(&uin) else {
-                    return Ok(vec![ZN2C_ResSetMatchSettings { result: room_err::BADROOMID, ..Default::default() }.frame()?]);
-                };
-                let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
-                if room.owner != uin {
-                    return Ok(vec![ZN2C_ResSetMatchSettings { result: err::ZONE_FAIL, match_settings: room.settings.clone() }.frame()?]);
-                }
-                let response = ZN2C_ResSetMatchSettings { result: err::ZONE_SUCC, match_settings: r.0.clone() }.frame()?;
-                let ntf = NtfSetMatchSettings(r.0.clone()).frame()?;
-                room.settings = r.0;
-                self.rooms.notify(id, Some(uin), &ntf);
-                Ok(vec![response, ntf])
-            }
+            cmd::REQ_CHANGEMATCHROOMCAMP => self.change_camp(uin, decode(body)?),
+            cmd::REQ_SETREADYTOMATCH | REQ_SETREADYTOOBSERVE => self.ready_in_room(uin, req.frame.cmd),
+            cmd::REQ_SETMATCHSETTINGS => self.set_room_settings(uin, decode(body)?),
             cmd::REQ_STARTMATCH => {
                 let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(vec![ResStartMatch(room_err::BADROOMID).frame()?]) };
                 if self.rooms.rooms.get(&id).is_some_and(|r| r.owner != uin) {
