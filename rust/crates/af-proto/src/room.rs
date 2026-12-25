@@ -53,6 +53,9 @@ pub mod player {
 pub mod room_err {
     pub const BADROOMID: u16 = 0x105;
     pub const CHANNEL_ROOM_FULL: u16 = 0x150;
+    pub const CHANNEL_BADID: u16 = 0x151;
+    pub const CHANNEL_FULL: u16 = 0x152;
+    pub const CHANNEL_NOT_JOIN_CLAN: u16 = 0x156;
     pub const CANNOT_FIND_DSAGENT: u16 = 0x19C;
     pub const ROOM_PWD_ERROR: u16 = 0x191;
     pub const ROOM_NEED_PWD: u16 = 0x192;
@@ -95,6 +98,9 @@ pub const ROOM_MACROS: &[(&str, i32)] = &[
     ("EPlayerFlag_RoomOwner", player::FLAG_ROOM_OWNER as i32),
     ("ZONE_FAIL_BADROOMID", room_err::BADROOMID as i32),
     ("ZONE_FAIL_CHANNEL_ROOM_FULL", room_err::CHANNEL_ROOM_FULL as i32),
+    ("ZONE_FAIL_CHANNEL_BADID", room_err::CHANNEL_BADID as i32),
+    ("ZONE_FAIL_CHANNEL_FULL", room_err::CHANNEL_FULL as i32),
+    ("ZONE_FAIL_CHANNEL_NOT_JOIN_CLAN", room_err::CHANNEL_NOT_JOIN_CLAN as i32),
     ("ZONE_GAME_CANNOT_FIND_DSAGENT", room_err::CANNOT_FIND_DSAGENT as i32),
     ("ZONE_ROOM_PWD_ERROR", room_err::ROOM_PWD_ERROR as i32),
     ("ZONE_ROOM_NEED_PWD", room_err::ROOM_NEED_PWD as i32),
@@ -428,10 +434,19 @@ impl TdrStruct for ReqMatchRoomList {
     }
 }
 
+/// [`ResMatchRoomList::flags`]: first packet of a list (the client drops the rooms it had).
+pub const ROOM_LIST_FIRST: i16 = 0x1;
+/// [`ResMatchRoomList::flags`]: last packet of a list (the client redraws the room list).
+pub const ROOM_LIST_LAST: i16 = 0x2;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResMatchRoomList {
     pub result: u16,
-    pub total_room_num: i16,
+    /// Named `TotalRoomNum` in the metalib, but TGame.exe's A102 handler (around 0x152216b) reads
+    /// it as bits: [`ROOM_LIST_FIRST`] clears the list it holds before adding these rooms, and
+    /// [`ROOM_LIST_LAST`] tells the room list screen (`OnTGOnlineDelegate_QueryRoomList`) to redraw.
+    /// Without the second bit the screen never shows the rooms.
+    pub flags: i16,
     pub rooms: Vec<BasicMatchRoomInfo>,
 }
 
@@ -450,7 +465,7 @@ impl TdrStruct for ResMatchRoomList {
         if self.rooms.len() > 32 {
             return Err(TdrError::ArrayTooLong { field: "RoomInfos", count: self.rooms.len(), cap: 32 });
         }
-        w.u16(self.result).i16(self.total_room_num).i16(self.rooms.len() as i16);
+        w.u16(self.result).i16(self.flags).i16(self.rooms.len() as i16);
         for room in &self.rooms {
             room.encode(w)?;
         }
@@ -458,10 +473,10 @@ impl TdrStruct for ResMatchRoomList {
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let result = r.u16()?;
-        let total_room_num = r.i16()?;
+        let flags = r.i16()?;
         let n = r.i16()?;
         let n = r.count("RoomInfos", usize::try_from(n).unwrap_or(usize::MAX), 32)?;
-        Ok(Self { result, total_room_num, rooms: (0..n).map(|_| BasicMatchRoomInfo::decode(r)).collect::<Result<_>>()? })
+        Ok(Self { result, flags, rooms: (0..n).map(|_| BasicMatchRoomInfo::decode(r)).collect::<Result<_>>()? })
     }
 }
 message!(ResMatchRoomList, cmd::RES_MATCHROOMLIST, "ID_ZN2C_RES_MATCHROOMLIST");
