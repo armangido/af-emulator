@@ -13,6 +13,7 @@ pub mod admin;
 pub mod clan;
 pub mod friend;
 pub mod mail;
+pub mod mission;
 pub use clan::{Clan, ClanMember, ClanRequest};
 pub use friend::Contact;
 
@@ -125,6 +126,7 @@ impl Store {
         conn.execute_batch(achievement::SCHEMA)?;
         conn.execute_batch(mail::MAIL_SCHEMA)?;
         conn.execute_batch(admin::ADMIN_SCHEMA)?;
+        conn.execute_batch(mission::SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -227,6 +229,13 @@ impl Store {
                 ])?;
             }
         }
+        Self::save_flow(tx, st.uin, moneyflow, &now)?;
+        let meta = format!("{{\"reason\": \"{}\", \"at\": \"{now}\"}}", reason.replace(['"', '\\'], ""));
+        tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", params![format!("player_state_last_save:{}", st.uin), meta])?;
+        Ok(())
+    }
+
+    fn save_flow(tx: &rusqlite::Transaction<'_>, uin: u32, moneyflow: &[MoneyFlowRow], now: &str) -> Result<()> {
         {
             let mut ins = tx.prepare(
                 "INSERT INTO player_moneyflow(uin, occurred_at, money_type, number, current_balance, reason, details, commodity_ids, created_at)
@@ -234,11 +243,9 @@ impl Store {
             )?;
             for m in moneyflow {
                 let ids = format!("[{}]", m.commodity_ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","));
-                ins.execute(params![st.uin, m.occurred_at.max(0), m.money_type, m.number, m.current, m.reason, m.details, ids, now])?;
+                ins.execute(params![uin, m.occurred_at.max(0), m.money_type, m.number, m.current, m.reason, m.details, ids, now])?;
             }
         }
-        let meta = format!("{{\"reason\": \"{}\", \"at\": \"{now}\"}}", reason.replace(['"', '\\'], ""));
-        tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", params![format!("player_state_last_save:{}", st.uin), meta])?;
         Ok(())
     }
 

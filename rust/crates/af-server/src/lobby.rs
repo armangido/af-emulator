@@ -180,6 +180,9 @@ impl ZoneService {
         out.extend(rest);
         out.extend(self.sns_frames(s.state.uin)?);
         out.extend(self.mail_frames(s.state.uin)?);
+        // GfxMovie_LoginLobby.DelayCheckTaskAcceptable needs the board before auto-accept.
+        // Its position after the mailbox and before zone hints is inferred.
+        out.extend(self.mission_profile(s)?);
         out.push(login::NtfZoneHints(0).frame()?);
         out.extend(notices);
         self.mail_ready.insert(s.state.uin);
@@ -270,7 +273,13 @@ impl ZoneService {
                 c.awaiting_ff05 = false;
                 self.profile_frames(c)
             }
-            lcmd::REQ_HEARTBEAT => Ok(vec![login::ResHeartbeat(0).frame()?]),
+            lcmd::REQ_HEARTBEAT => {
+                let mut out = vec![login::ResHeartbeat(0).frame()?];
+                if let Some(s) = c.session.as_mut() {
+                    self.mission_rollover(s, &mut out)?;
+                }
+                Ok(out)
+            }
             lcmd::REQ_CHECK_NICKNAME => {
                 let result = match parse_nickname(body) {
                     Some(n) if valid_nickname(&n) => {
@@ -364,6 +373,7 @@ impl ZoneService {
             other if crate::rooms::room_extras::ROOM_EXTRAS_HANDLED.contains(&other) => self.handle_room_extras(c, req),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
+            other if crate::missions::MISSION_HANDLED.contains(&other) => self.handle_mission(c, req),
             other if crate::achievements::ACHIEVEMENT_HANDLED.contains(&other) => self.handle_achievement(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             other if crate::chat::CHAT_HANDLED.contains(&other) => self.handle_chat(c, req),

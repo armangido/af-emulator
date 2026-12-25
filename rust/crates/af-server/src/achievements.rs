@@ -230,7 +230,7 @@ impl ZoneService {
         // GfxMovie_LoginLobby.OnNtfUpdatePlayerProperty consume the A00A change.
         // Use the shop allocator with the PH Ach gain/reason.
         let now = self.now();
-        let mut pending = ZoneSession { ids: s.ids, state: s.state.clone() };
+        let mut pending = ZoneSession { ids: s.ids, state: s.state.clone(), mission_day: s.mission_day };
         let start = pending.state.props.len();
         for &(item, hours) in &award.items {
             let mut props = build_commodity_props(&mut pending.state, &self.catalog, self.cfg.player.template_uin, &[item], hours, now);

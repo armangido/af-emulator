@@ -16,6 +16,7 @@ pub mod login;
 pub mod mail;
 pub mod match_results;
 pub mod messages;
+pub mod mission;
 pub mod room;
 pub mod room_extras;
 pub mod verify;

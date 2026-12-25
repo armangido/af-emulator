@@ -12,6 +12,7 @@ pub mod friends;
 pub mod lobby;
 pub mod mail;
 mod match_results;
+pub mod missions;
 pub mod net;
 pub mod rooms;
 pub mod tickets;
@@ -47,6 +48,7 @@ pub type Result<T> = std::result::Result<T, ZoneError>;
 pub struct ZoneSession {
     pub ids: GidSpace,
     pub state: PlayerState,
+    mission_day: i64,
 }
 
 pub struct ZoneService {
@@ -63,6 +65,7 @@ pub struct ZoneService {
     pub pending: friends::Pending,
     /// Connected players whose profile has published their mailbox.
     mail_ready: std::collections::HashSet<u32>,
+    mission_since: std::collections::HashMap<u32, i64>,
     /// The sub-channel each connected player last switched to (A12E).
     pub channel_of: std::collections::HashMap<u32, u32>,
 }
@@ -88,7 +91,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default() }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default(), mission_since: Default::default() }
     }
 
     pub(crate) fn now(&self) -> i64 {
@@ -118,7 +121,7 @@ impl ZoneService {
         if !expired.is_empty() || bag_fix > 0 {
             self.store.save_player(&state, &[], "login-normalize")?;
         }
-        Ok(ZoneSession { ids: GidSpace { template_uin: template, session_uin: uin }, state })
+        Ok(ZoneSession { ids: GidSpace { template_uin: template, session_uin: uin }, state, mission_day: now.div_euclid(86_400) })
     }
 
     /// Frames for the login inventory publish: A006 chunks, wallet refresh, Consumer List replay.

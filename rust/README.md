@@ -131,7 +131,9 @@ cargo run --release -p af-server -- serve   --config server.toml
 `APClient.dat` (the same `PRIVATE.PEM` the Python server uses). Logins check the `accounts` table;
 existing website registrations work unchanged.
 
-`check` verifies the protocol and loads both catalogs without opening the player database. `dry-run` plays a
+`check` verifies the protocol and loads the catalogs without opening the player database.
+Set `AF_CHECK_IN_MEMORY=1` to also check the schema in an isolated database.
+`dry-run` plays a
 scripted session for a fresh in-memory player: take off and re-equip the starter shotgun, switch
 backpacks, buy a GP durability weapon, wear it down, repair it, buy an MP time-limited weapon,
 extend it, then drop the first weapon.
@@ -277,6 +279,22 @@ and game-specific chat channels remain outside this implementation.
 ## Web site
 
 `crates/af-server/src/web.rs` serves a registration page (`/register`) and an admin panel (`/admin`) next to the game listeners, configured in `[web]`. Registration uses the same account rules and verifiers as `account-create` and stores the visitor's address; the admin panel lists the server's state and accounts and can create accounts, set passwords and disable or enable logins (the `status` column the AUTH check already reads). Per player it edits the wallet, adds Mall commodities to storage (`af_game::shop::build_commodity_props`, as a purchase does), removes items (`Inventory::remove_tree`, as drop and expiry do) and sends operator gifts; wallet and item edits are refused while the UIN is in `ZoneService::online`, since the connection's own `PlayerState` is saved over the database. Operator gifts are rows in `rs_mail_purchase`/`rs_mail_gift` with the receiver as payer (the table needs a real profile) and the chosen sender name as `payer_nickname`, so they arrive through the existing A007 gift list and A008 claim; they are pushed at once to an online receiver. That the client shows such a gift as received from that name follows from `UpdateGiftList` reading `PayerNickName` and `Type`, not from a live test. Every panel change and registration goes to `rs_admin_log` (`af-store/src/admin.rs`) with what is needed to undo it; undo refuses when the current state no longer matches what was logged. `registration_access` and `admin_access` (`local`, `lan`, `any`) are checked against each visitor's address; both default to `local`. The admin panel stays off without a password, uses an HttpOnly SameSite=Strict cookie and a per-session form token, and locks an address out after 5 wrong passwords. Plain HTTP with std only, no extra dependencies.
+
+## Missions and daily tasks
+
+The zone loads open tasks from `TGame/Data/S_ResourceMission.bin` and rank thresholds from
+`DefaultRankData.ini`. D001–D013 cover offers, progress, acceptance, view state, timers,
+drop and commit. D020 and D008 cannot grant client-reported progress in this PH catalog.
+D014–D019 have rejection or notification handling only. No survey or QT task is open.
+A fresh account has no eligible task until rank 2 without a net café entitlement.
+
+`rs_missions` and `rs_mission_finishes` retain progress and completion counts. GP/MP
+credits commit with the claim and publish the shop wallet and Consumer List frames.
+The per-player random draw, weekly anchor, failed-only drop and notification order are
+inferred. Daily cycles roll over at 00:00 UTC. Online time works for missions 37–39.
+Match qualification and clan prestige are pending. Settlement can call
+`ZoneService::record_match_progress` with the owned GID, exact catalog goal and verified
+cumulative total. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
 
 ## Achievements and player cards
 
