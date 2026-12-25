@@ -30,6 +30,69 @@ pub struct ServerToml {
     pub shop: ShopConfig,
     pub logging: LoggingConfig,
     pub web: WebConfig,
+    /// Main channels and their sub-channels, in the order the channel list shows them.
+    /// Empty = one main channel with two sub-channels (see [`ServerToml::main_channels`]).
+    pub channels: Vec<MainChannelConfig>,
+}
+
+/// `MainChnlType` values from `proto_c2zn.tdr` (`MainChnl_*`), the same numbers as the
+/// client's `MainChannelTypeEnum`. The client itself keeps players out of `rookie`, `master`
+/// and `expert` by rank, out of `clan` without a clan, and shows `bio` only in the Bio world.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MainChannelType {
+    Rookie,
+    #[default]
+    Normal,
+    Master,
+    Clan,
+    Expert,
+    Bio,
+}
+
+impl MainChannelType {
+    pub fn wire(self) -> u16 {
+        match self {
+            Self::Rookie => 1,
+            Self::Normal => 2,
+            Self::Master => 3,
+            Self::Clan => 4,
+            Self::Expert => 5,
+            Self::Bio => 0x10,
+        }
+    }
+}
+
+/// One `[[channels]]` entry: a main channel and its sub-channels.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MainChannelConfig {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: MainChannelType,
+    /// Players allowed in each sub-channel.
+    pub sub_capacity: u32,
+    /// Sub-channel names, in order. At most 16.
+    pub sub_channels: Vec<String>,
+}
+
+impl Default for MainChannelConfig {
+    fn default() -> Self {
+        Self { name: "Local Channel".into(), kind: MainChannelType::Normal, sub_capacity: 100, sub_channels: vec!["Channel 1".into(), "Channel 2".into()] }
+    }
+}
+
+/// A main channel with its IDs filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainChannel {
+    /// 1, 2, ... in config order.
+    pub id: u16,
+    pub name: String,
+    pub kind: MainChannelType,
+    pub sub_capacity: u32,
+    /// (sub-channel ID, name). Sub-channel IDs are unique across all main channels, because the
+    /// client looks a sub-channel up by its ID alone (`QuerySubChannelInfo(SubChannelId)`).
+    pub subs: Vec<(u32, String)>,
 }
 
 /// Who may open a part of the web site, judged by the visitor's address.
@@ -409,7 +472,55 @@ impl ServerToml {
         Ok(cfg)
     }
 
+    /// The configured channels with IDs, or the default (one "Local Channel" with two sub-channels).
+    pub fn main_channels(&self) -> Vec<MainChannel> {
+        let configured;
+        let list = if self.channels.is_empty() {
+            configured = vec![MainChannelConfig::default()];
+            &configured
+        } else {
+            &self.channels
+        };
+        let mut next_sub = 1u32;
+        list.iter()
+            .enumerate()
+            .map(|(i, c)| MainChannel {
+                id: i as u16 + 1,
+                name: c.name.clone(),
+                kind: c.kind,
+                sub_capacity: c.sub_capacity,
+                subs: c
+                    .sub_channels
+                    .iter()
+                    .map(|n| {
+                        next_sub += 1;
+                        (next_sub - 1, n.clone())
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
+        // ZoneChannelListInfo.Zones holds 5 entries (one per main channel), ZoneChannelInfo.Channels 16,
+        // and names are string[32] (31 bytes and the terminator).
+        if self.channels.len() > 5 {
+            return Err(ConfigError::Invalid { key: "channels", reason: "at most 5 main channels (ZoneChannelListInfo.Zones[5])".into() });
+        }
+        for c in &self.channels {
+            if c.name.is_empty() || c.name.len() > 31 {
+                return Err(ConfigError::Invalid { key: "channels.name", reason: format!("{:?}: 1 to 31 bytes", c.name) });
+            }
+            if c.sub_channels.is_empty() || c.sub_channels.len() > 16 {
+                return Err(ConfigError::Invalid { key: "channels.sub_channels", reason: format!("{}: 1 to 16 sub-channels", c.name) });
+            }
+            if let Some(n) = c.sub_channels.iter().find(|n| n.is_empty() || n.len() > 31) {
+                return Err(ConfigError::Invalid { key: "channels.sub_channels", reason: format!("{n:?}: 1 to 31 bytes") });
+            }
+            if c.sub_capacity == 0 {
+                return Err(ConfigError::Invalid { key: "channels.sub_capacity", reason: "must be at least 1".into() });
+            }
+        }
         let inv = &self.inventory;
         if !(1..=5).contains(&inv.player_props_per_packet) {
             return Err(ConfigError::Invalid { key: "inventory.player_props_per_packet", reason: "must be 1..=5 (PropInfo[5])".into() });

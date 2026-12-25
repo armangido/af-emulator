@@ -23,8 +23,8 @@ pub mod cmd {
     pub const RES_CHANGE_ROLE: u16 = 0xA147;
     pub const REQ_MAINCHNLLIST: u16 = 0xA355;
     pub const RES_MAINCHNLLIST: u16 = 0xA356;
-    pub const REQ_DETAILEDMAINCHNLLIST: u16 = 0xA357;
-    pub const RES_DETAILEDMAINCHNLLIST: u16 = 0xA358;
+    pub const REQ_DETAILEDMAINCHNLLIST: u16 = <crate::channel::C2ZN_ReqDetailedMainChnlList as crate::Message>::CMD;
+    pub const RES_DETAILEDMAINCHNLLIST: u16 = <crate::channel::ZN2C_ResDetailedMainChnlList as crate::Message>::CMD;
     pub const REQ_CURRONLINETIME: u16 = 0xC111;
     pub const RES_CURRONLINETIME: u16 = 0xC112;
     pub const REQ_DAILYNOTICERSC: u16 = 0xC119;
@@ -68,8 +68,6 @@ pub const LOGIN_MACROS: &[(&str, i32)] = &[
     ("ID_ZN2C_RES_CHANGE_ROLE", cmd::RES_CHANGE_ROLE as i32),
     ("ID_C2ZN_REQ_MAINCHNLLIST", cmd::REQ_MAINCHNLLIST as i32),
     ("ID_ZN2C_RES_MAINCHNLLIST", cmd::RES_MAINCHNLLIST as i32),
-    ("ID_C2ZN_REQ_DETAILEDMAINCHNLLIST", cmd::REQ_DETAILEDMAINCHNLLIST as i32),
-    ("ID_ZN2C_RES_DETAILEDMAINCHNLLIST", cmd::RES_DETAILEDMAINCHNLLIST as i32),
     ("ID_C2ZN_REQ_CURRONLINETIME", cmd::REQ_CURRONLINETIME as i32),
     ("ID_ZN2C_RES_CURRONLINETIME", cmd::RES_CURRONLINETIME as i32),
     ("ID_C2ZN_REQ_DAILYNOTICERSC", cmd::REQ_DAILYNOTICERSC as i32),
@@ -435,36 +433,7 @@ impl TdrStruct for ResMainChnlList {
 }
 message!(ResMainChnlList, cmd::RES_MAINCHNLLIST, "ID_ZN2C_RES_MAINCHNLLIST");
 
-/// `ZN2C_ResDetailedMainChnlList`; we answer with no rows. (The Python server sent a Result
-/// and an empty TDR string here, which the client reads as Result + count 0 + 3 spare bytes.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ResDetailedMainChnlList {
-    pub result: u16,
-}
-
-impl TdrStruct for ResDetailedMainChnlList {
-    const SPEC: Spec = Spec {
-        name: "ZN2C_ResDetailedMainChnlList",
-        native_size: 31504,
-        fields: &[
-            f("Result", U16, 2),
-            f("MainChnlCount", I16, 2),
-            arr("DetailedMainChnlArray", STRUCT, 966, 100, "MainChnlCount", Some("DetailedMainChnlInfo")),
-        ],
-    };
-    fn encode(&self, w: &mut Writer) -> Result<()> {
-        w.u16(self.result).i16(0);
-        Ok(())
-    }
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let result = r.u16()?;
-        if r.i16()? != 0 {
-            return Err(TdrError::Invalid { field: "MainChnlCount", detail: "detailed rows are not modelled".into() });
-        }
-        Ok(Self { result })
-    }
-}
-message!(ResDetailedMainChnlList, cmd::RES_DETAILEDMAINCHNLLIST, "ID_ZN2C_RES_DETAILEDMAINCHNLLIST");
+pub use crate::channel::ZN2C_ResDetailedMainChnlList as ResDetailedMainChnlList;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChannelInfo {
@@ -835,7 +804,6 @@ pub const LOGIN_SPECS: &[Spec] = &[
     ResClMatchSeasonTime::SPEC,
     MainChnlInfo::SPEC,
     ResMainChnlList::SPEC,
-    ResDetailedMainChnlList::SPEC,
     ChannelInfo::SPEC,
     ZoneChannelInfo::SPEC,
     ZONE_CHANNEL_LIST_INFO_SPEC,

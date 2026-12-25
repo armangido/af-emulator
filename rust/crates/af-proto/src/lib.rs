@@ -6,6 +6,7 @@
 //! TDR types, capacities, offsets, refer-count links and command IDs still match the binary.
 
 pub mod achievement;
+pub mod channel;
 pub mod chat;
 pub mod clan;
 pub mod friend;
@@ -16,6 +17,7 @@ pub mod mail;
 pub mod match_results;
 pub mod messages;
 pub mod room;
+pub mod room_extras;
 pub mod verify;
 
 pub use login::*;
