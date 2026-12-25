@@ -60,6 +60,7 @@ pub struct ZoneSession {
     pub ids: GidSpace,
     pub state: PlayerState,
     mission_day: i64,
+    player_times: af_store::player_db::PlayerTimes,
 }
 
 pub struct ZoneService {
@@ -137,7 +138,8 @@ impl ZoneService {
         if state != before {
             self.store.save_player(&state, &[], "login-normalize")?;
         }
-        Ok(ZoneSession { ids: GidSpace { template_uin: template, session_uin: uin }, state, mission_day: now.div_euclid(86_400) })
+        let player_times = self.store.player_times(uin)?;
+        Ok(ZoneSession { player_times, ids: GidSpace { template_uin: template, session_uin: uin }, state, mission_day: now.div_euclid(86_400) })
     }
 
     /// Frames for the login inventory publish: A006 chunks, wallet refresh, Consumer List replay.

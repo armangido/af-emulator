@@ -17,6 +17,7 @@ pub mod clan_warehouse;
 pub mod friend;
 pub mod mail;
 pub mod mission;
+pub mod player_db;
 mod records;
 mod daily;
 pub use daily::DailyChange;
@@ -94,9 +95,13 @@ pub struct Store {
     conn: Connection,
 }
 
-/// `datetime.now(timezone.utc).replace(microsecond=0).isoformat()` without a time crate.
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// UTC wall clock as an ISO 8601 string at second precision.
 fn utc_now_iso() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let secs = unix_now();
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let z = days + 719_468;
@@ -142,6 +147,7 @@ impl Store {
         conn.execute_batch(daily::SCHEMA)?;
         conn.execute_batch(matchmodes::SCHEMA)?;
         conn.execute_batch(settings::SCHEMA)?;
+        conn.execute_batch(player_db::SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -286,6 +292,10 @@ impl Store {
     /// Claim a first nickname atomically (`claim_nickname(require_unclaimed=True)`): fails when
     /// the profile already has one or another player holds the same name in any case.
     pub fn claim_nickname(&mut self, uin: u32, nickname: &str) -> Result<bool> {
+        self.claim_nickname_at(uin, nickname, unix_now())
+    }
+
+    pub fn claim_nickname_at(&mut self, uin: u32, nickname: &str, now: i64) -> Result<bool> {
         let nickname = nickname.trim();
         if nickname.is_empty() || nickname.chars().count() > 31 || nickname.contains('\0') {
             return Err(StoreError::Invalid("invalid nickname".into()));
@@ -309,6 +319,7 @@ impl Store {
             return Ok(false);
         }
         tx.execute("UPDATE player_profiles SET nickname = ?1, updated_at = ?2 WHERE uin = ?3", params![nickname, utc_now_iso(), uin])?;
+        player_db::record_creation(&tx, uin, now)?;
         tx.commit()?;
         Ok(true)
     }

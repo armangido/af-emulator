@@ -269,6 +269,13 @@ A11B travels from the zone to the scoreboard. The dedicated-server report transp
 and reward formulas remain unverified. The zone does not accept client scoreboards,
 emit A11B, accumulate multiplayer stats or award XP or GP.
 
+## Player database and login
+
+A005 restores saved A325 privacy flags and the recorded creation, previous login and logout dates.
+An additive SQLite table records successful A002 creation without replacing existing profiles.
+The [PH player database audit](PLAYER_DB.md) maps all 264 v8 fields and 50 v11 A005 fields to
+storage and zone replies. Unproven server policy such as role grants and streaks remains unset.
+
 ## Player records and training
 
 The 15 queries in A123–A12C and A14D–A160 read generated PH record snapshots from
