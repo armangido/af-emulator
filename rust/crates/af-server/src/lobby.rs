@@ -150,6 +150,7 @@ impl ZoneService {
             gold_point: w.gp.min(i32::MAX as u32) as i32,
             month_point: w.mp.min(i32::MAX as u32) as i32,
             experience: s.state.experience,
+            happy_point: self.store.happy_points(s.state.uin)?,
             cur_role_gid: if with_role && s.state.current_role_gid != 0 { s.ids.to_wire(s.state.current_role_gid) } else { 0 },
             // Inferred A005 Level mapping from TGPlayerScoreData.RankLevel.
             level: self.catalog.rank_level(s.state.experience),
@@ -377,6 +378,7 @@ impl ZoneService {
             lcmd::REQ_DAILYNOTICERSC => Ok(vec![login::ResDailyNoticeRsc.frame()?]),
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
             other if crate::records::RECORDS_HANDLED.contains(&other) => self.handle_record(c, req),
+            other if crate::matchmodes::MATCHMODES_HANDLED.contains(&other) => self.handle_matchmodes(c, req),
             other if crate::match_results::MATCH_RESULTS_HANDLED.contains(&other) => self.handle_match_results(c, req),
             other if crate::rooms::room_extras::ROOM_EXTRAS_HANDLED.contains(&other) => self.handle_room_extras(c, req),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),

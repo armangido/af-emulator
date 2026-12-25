@@ -15,6 +15,7 @@ pub mod friend;
 pub mod mail;
 pub mod mission;
 mod records;
+mod matchmodes;
 pub use clan::{Clan, ClanMember, ClanRequest};
 pub use friend::Contact;
 
@@ -129,6 +130,7 @@ impl Store {
         conn.execute_batch(admin::ADMIN_SCHEMA)?;
         conn.execute_batch(mission::SCHEMA)?;
         conn.execute_batch(records::SCHEMA)?;
+        conn.execute_batch(matchmodes::SCHEMA)?;
         Ok(Self { conn })
     }
 
