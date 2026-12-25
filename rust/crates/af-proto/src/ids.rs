@@ -107,6 +107,7 @@ pub mod location {
     pub const BAG: i8 = 12;
 }
 
+pub const EBUY_MYSELF_SINGLE: i16 = 1;
 pub const MAX_RENEW_PROP_COUNT: usize = 100;
 
 /// Values not in the macro table, carried over from live PH verification in the Python server.
@@ -178,6 +179,7 @@ pub const MACROS: &[(&str, i32)] = &[
     ("EPropsOperationType_MOD_STACKNUM", update_op::MOD_STACKNUM as i32),
     ("EPropsOperationType_MOD_EQUIP", update_op::MOD_EQUIP as i32),
     ("EUpdatePropertyType_EXPIRE_ONLINE", update_reason::EXPIRE_ONLINE as i32),
+    ("EBUY_MYSELF_SINGLE", EBUY_MYSELF_SINGLE as i32),
     ("EUpdatePropertyType_BUY", update_reason::BUY as i32),
     ("EUpdatePropertyType_RENEW", update_reason::RENEW as i32),
     ("EUpdatePropertyType_ADDAVAILD", update_reason::ADDAVAILD as i32),

@@ -105,6 +105,11 @@ older storage rows marked as bag 12. A005 carries the selected role and A006 car
 each prop’s owner and location. The server keeps a role per camp and each bag’s loadout.
 A33C prompts an expiry check against server time. A363 handles the inventory drop button.
 
+For a single Mall character purchase (sale type 3, subtype 5), all A00A inventory
+updates precede A506. `TGOnlineShopData.IsEquipCommodity` looks up the new role
+when the success prompt opens. OK sends A008 to select it. Cancel leaves the
+previous role selected. Carts and other bundles keep their existing reply order.
+
 TGame applies equipment in both A009 and A00B. The inferred default sends A009 once.
 Explicit `inventory.prop_operation_notify = "metalib"` also sends A00B for testing.
 The legacy A00A setting now behaves like `"none"` because A00A carries property updates.
