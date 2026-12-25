@@ -97,6 +97,16 @@ struct Running {
 }
 
 impl MatchModes {
+    // TGOnlineFriendData.FriendStateType. No separate bounty/VS state.
+    pub(crate) fn friend_state(&self, uin: u32) -> Option<i16> {
+        use af_proto::friend::state;
+        Some(match self.running.get(&uin)?.pool {
+            Some(Pool::Personal(_)) => state::IN_PERSONAL,
+            Some(Pool::Happy(_)) => state::IN_HAPPY,
+            _ => state::IN_GAME,
+        })
+    }
+
     pub(crate) fn single_busy(&self) -> bool {
         self.running.values().any(|r| r.single)
     }

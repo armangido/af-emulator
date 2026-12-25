@@ -82,7 +82,7 @@ mod tests {
             assert_eq!(info.create_time, created);
             assert_eq!(info.last_login_time, TdrDateTime::default());
             assert_eq!(info.last_logout_time, TdrDateTime::default());
-            assert_eq!(info.privacy_flags, 0);
+            assert_eq!(info.privacy_flags, af_proto::friend::PPT_ADD_BY_VERIFY);
         }
         let flags = 0x8305;
         assert!(

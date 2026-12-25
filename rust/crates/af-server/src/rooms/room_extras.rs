@@ -7,7 +7,7 @@
 //!   non-host edits, self-transfer or an in-match target. Use BADROOMID outside a
 //!   room and NAME_FAIL for empty names. GfxMovie_TGBase declares these result
 //!   values but no specific non-owner code. No profanity dictionary is available.
-//! * The same result/order conventions apply to A11E in rooms.rs. Seat moves use
+//! * The same result/order conventions apply to A11E in rooms/settings.rs. Seat moves use
 //!   the first free seat, preserve readiness and leave a repeated selection alone.
 //!   Reject invalid and in-match moves and mismatched list UINs with ZONE_ERR_FAIL.
 //! * Search all local channels in room ID order. Match positive IDs,
@@ -24,7 +24,7 @@
 use af_proto::Message;
 use af_proto::ids::err;
 use af_proto::login::wire_ip;
-use af_proto::room::{MatchSettings, NtfChangeMatchRoomCamp, player, room_err};
+use af_proto::room::{MatchSettings, player, room_err};
 use af_proto::room_extras::*;
 use af_tdr::frame::{AppFrame, ClientFrame};
 
@@ -52,7 +52,7 @@ impl ZoneService {
                 // Only A212 carries the new text, including for the sender.
                 let r: C2ZN_ReqRenameMatchRoom = decode(body)?;
                 let (result, notice) = self.edit_room(uin, |room| {
-                    if room.owner != uin {
+                    if !room.may_edit(uin) {
                         return Ok((err::ZONE_FAIL, None));
                     }
                     if r.new_room_name.is_empty() {
@@ -79,25 +79,7 @@ impl ZoneService {
                 // (0x15347f0, OnResChangePlayerMode). A10F applies the actual move
                 // (0x1533ae0 -> 0x152b690, OnNotifyPlayerChangeCampWith32).
                 let r: C2ZN_ReqChangePlayMode = decode(body)?;
-                let (result, notice) = self.edit_room(uin, |room| {
-                    let member = room.member(uin).expect("indexed room member");
-                    let old_seat = member.seat;
-                    if member.state == player::STATE_IN_MATCH || !matches!(r.play_mode, 0 | 1) {
-                        return Ok((err::ZONE_FAIL, None));
-                    }
-                    let fighter = r.play_mode == 0;
-                    if fighter == room.is_fighter(old_seat) {
-                        return Ok((err::ZONE_SUCC, None));
-                    }
-                    let seat = if fighter { room.free_fighter() } else { room.free_observer() };
-                    let Some(new_seat) = seat else {
-                        // TGOnlineChannelController.ZONE_ROOM_PLAYMODE_FULL (no seats in this mode).
-                        return Ok((result::ROOM_PLAYMODE_FULL, None));
-                    };
-                    let notice = NtfChangeMatchRoomCamp { old_seat, new_seat }.frame()?;
-                    room.member_mut(uin).expect("indexed room member").seat = new_seat;
-                    Ok((err::ZONE_SUCC, Some(notice)))
-                })?;
+                let (result, notice) = self.change_play_mode(uin, r.play_mode)?;
                 with_notice(ZN2C_ResChangePlayMode { result }, notice)
             }
             C2ZN_ReqSelectedRoomList::CMD => {
@@ -128,17 +110,8 @@ impl ZoneService {
                 // OnReponseAllChannelQuickGame switches channel or sends A103 itself.
                 // TGame.exe 0x14c8c10 takes the create-room path on any non-success.
                 let r: C2ZN_ReqSelectedRoomQuickly = decode(body)?;
-                let mut candidate = None;
-                if self.rooms.room_of(uin).is_none() {
-                    let mains = self.cfg.main_channels();
-                    for room in self.rooms.rooms.values().filter(|room| room.quick_candidate(&r)) {
-                        let Some(main) = main_for_sub(&mains, room.sub_channel) else { continue };
-                        if self.channel_admission(uin, main, room.sub_channel)? == err::ZONE_SUCC {
-                            candidate = Some(self.selected(room, main.id));
-                            break;
-                        }
-                    }
-                }
+                let candidate = self.quick_room(uin, |room| room.quick_candidate(&r))?
+                    .map(|(room, main)| self.selected(room, main));
                 Ok(vec![
                     ZN2C_ResSelectedRoomQuickly {
                         result: if candidate.is_some() { err::ZONE_SUCC } else { result::NO_SELECTED_ROOM_FOUND },
@@ -170,7 +143,7 @@ impl ZoneService {
         Ok((err::ZONE_SUCC, Some(frame)))
     }
 
-    fn edit_room(&mut self, uin: u32, edit: impl FnOnce(&mut Room) -> Result<(u16, Option<AppFrame>)>) -> Result<(u16, Option<AppFrame>)> {
+    pub(super) fn edit_room(&mut self, uin: u32, edit: impl FnOnce(&mut Room) -> Result<(u16, Option<AppFrame>)>) -> Result<(u16, Option<AppFrame>)> {
         let Some(&id) = self.rooms.by_uin.get(&uin) else {
             return Ok((room_err::BADROOMID, None));
         };
@@ -210,7 +183,7 @@ impl Room {
         MatchSettings { flags: self.list_flags(), ..self.settings.clone() }
     }
 
-    fn list_flags(&self) -> u32 {
+    pub(super) fn list_flags(&self) -> u32 {
         // BasicMatchRoomInfo has no separate flag field. A102 (0x152230e)
         // and A391 (0x15206b2) read MatchSettings.Flags at Name+0x8a.
         // GfxMovie_CreateRoom.CreateRoom sets RF_SPECULATABLE independently
@@ -229,64 +202,12 @@ impl Room {
         }
         flags
     }
-
-    fn matches_rule(&self, r: &SelectRule) -> bool {
-        // GfxMovie_FindRoomList.OnRepFindRoomList builds the rule. TGame.exe
-        // 0x1515730 normalizes unrestricted map, rule and value to zero.
-        let s = &self.settings;
-        let state = flag::INMATCH | flag::NEARLYGAMEOVER;
-        let flags = self.list_flags();
-        let options = r.flags & !state;
-        (r.mode_id == 0 || r.mode_id == s.mode_id)
-            && (r.sub_mode_id == 0 || r.sub_mode_id == s.sub_mode_id)
-            && (r.map_id == 0 || r.map_id == s.map_id)
-            && (r.type_ == 0 || (r.type_ == s.kind && (r.value == 0 || r.value == s.value)))
-            && (r.is_ignore_game_state != 0 || flags & state == r.flags & state)
-            && flags & options == options
-            && matches_vacancy(r.empty_seat_type, self.fighter_capacity - self.fighters())
-    }
-
-    fn quick_candidate(&self, r: &C2ZN_ReqSelectedRoomQuickly) -> bool {
-        // TGOnlineChannelController.bCanEnterRoom, GfxMovie_ChanelRoomList.EnterRoomByIndex.
-        // A103 has no password on this path. Require a free fighter seat.
-        // TGOnlineClient.OnlineRequest_AllChannelQuickGame supplies ModeId, MapId,
-        // SubModeId and bInoreMap. 0x14d10af also includes default option bits.
-        // Native 0x14d0db5 selects advanced hero via Flags even when SubModeId is shared.
-        let flags = self.list_flags();
-        r.mode_id == self.settings.mode_id
-            && (r.sub_mode_id == 0 || r.sub_mode_id == self.settings.sub_mode_id)
-            && (r.is_ignore_map != 0 || r.map_id == self.settings.map_id)
-            && flags & (flag::LOCKED | flag::FULL | flag::NEARLYGAMEOVER) == 0
-            && flags & flag::HALF_JOINGAME != 0
-            && (flags & flag::INMATCH == 0 || flags & flag::HALFWAYJOIN != 0)
-            && (flags ^ r.flags) & flag::ADVANCEDHERO_ENABLED == 0
-            && flags & r.flags == r.flags
-            && self.free_fighter().is_some()
-    }
-}
-
-// TGOnlineChannelController.GetIdlePlayerCountData labels the ranges. Native
-// 0x151581b remaps UI indices 4..6 and 7..9 to the TDR E_* values below.
-fn matches_vacancy(kind: i16, free: u8) -> bool {
-    use vacancy::*;
-    match kind {
-        IGNORE_SEATNUM => true,
-        MORETHAN_TEN_SEATNUM => free > 10,
-        FIVE_TO_TEN_SEATNUM => (5..=10).contains(&free),
-        LESSTHAN_FIVE_SEATNUM => free < 5,
-        ONE_EMPTY_SEAT => free == 1,
-        TWO_EMPTY_SEAT => free == 2,
-        THREE_EMPTY_SEAT => free == 3,
-        ONE_OR_TWO_EMPTY_SEAT => (1..=2).contains(&free),
-        THREE_OR_FOUR_EMPTY_SEAT => (3..=4).contains(&free),
-        ABOVE_FIVE_EMPTY_SEAT => free >= 5,
-        _ => false,
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rooms::player_filters::matches_vacancy;
     use crate::rooms::tests::{cmds, create, player, send, svc};
     use af_proto::room::*;
 
@@ -597,7 +518,8 @@ mod tests {
         let mut a = player(&mut z, 10001, "Ana");
         let mut b = player(&mut z, 10002, "Ben");
         let mut c = player(&mut z, 10003, "Cy");
-        let req = ReqCreateMatchRoom { fighter_capacity: 2, observer_capacity: 1, ..Default::default() };
+        let initial = MatchSettings { flags: flag::SPECULATABLE, ..Default::default() };
+        let req = ReqCreateMatchRoom { fighter_capacity: 2, observer_capacity: 1, settings: initial.clone(), ..Default::default() };
         send(&mut z, &mut a, cmd::REQ_CREATEMATCHROOM, &req);
         let id = z.rooms.room_of(10001).unwrap().id;
         enter(&mut z, &mut b, id, "");
@@ -627,7 +549,7 @@ mod tests {
         let change = ReqSetMatchSettings(settings.clone());
         let denied = send(&mut z, &mut b, cmd::REQ_SETMATCHSETTINGS, &change);
         let res = reply::<ZN2C_ResSetMatchSettings>(&denied);
-        assert_eq!((res.result, res.match_settings), (err::ZONE_FAIL, MatchSettings::default()));
+        assert_eq!((res.result, res.match_settings), (err::ZONE_FAIL, initial));
         let out = send(&mut z, &mut a, cmd::REQ_SETMATCHSETTINGS, &change);
         assert_eq!(cmds(&out), [0xa330, 0xa11f]);
         assert_eq!(reply::<ZN2C_ResSetMatchSettings>(&out).result, err::ZONE_SUCC);

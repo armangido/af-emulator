@@ -78,7 +78,7 @@ pub struct ZoneService {
     pub matchmodes: matchmodes::MatchModes,
     /// UINs with a live zone connection.
     pub online: std::collections::HashSet<u32>,
-    /// Friend requests and room invites waiting for an answer.
+    /// Room invitations awaiting a refusal or trace entry. Friend requests live in the mailbox.
     pub pending: friends::Pending,
     /// Connected players whose profile has published their mailbox.
     mail_ready: std::collections::HashSet<u32>,

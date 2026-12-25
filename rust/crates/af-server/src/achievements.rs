@@ -175,7 +175,7 @@ impl ZoneService {
             experience: self.store.experience_of(uin)?,
             nick_name: self.store.nickname_of(uin)?.unwrap_or_default(),
             clan_name: clan,
-            privacy_flags: self.store.sns_privacy(uin)?.unwrap_or_default(),
+            privacy_flags: self.friend_privacy(uin)?,
             ..Default::default()
         })
     }
@@ -477,7 +477,10 @@ mod tests {
         assert_eq!(stats.player_achieve_static.achieve_statics, [0; 27]);
         assert_eq!(stats.player_achieve_static.latest_achieve_count, 0);
         let card: ZN2C_ResCardInfo = read(&send(&mut z, &mut a, C2ZN_ReqCardInfo { uin: A.into() })[0]);
-        assert_eq!(card.card_info, CardInfo { card_id: 10000, nick_name: "Ana".into(), ..Default::default() });
+        assert_eq!(
+            card.card_info,
+            CardInfo { card_id: 10000, nick_name: "Ana".into(), privacy_flags: af_proto::friend::PPT_ADD_BY_VERIFY, ..Default::default() }
+        );
         let p = profile(&z, &a);
         assert_eq!((p.card_id, p.ach_score, p.ach_award_flags), (10000, 0, 0));
     }
@@ -610,6 +613,7 @@ mod tests {
             .unwrap();
         let id = z.rooms.room_of(A).unwrap().id;
         z.join_room(B, "Ben".into(), id, None).unwrap();
+        z.handle_client(&mut b, &ClientFrame { seq: 1, frame: AppFrame::zone(room::cmd::REQ_SETREADYTOMATCH, vec![0]) }).unwrap();
         assert!(send(&mut z, &mut a, show.clone()).is_empty());
         z.handle_client(
             &mut a,

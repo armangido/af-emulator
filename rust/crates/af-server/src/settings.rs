@@ -1,15 +1,14 @@
 //! PH settings, room helpers, social extensions and one-way notifications.
 //! Evidence is local to each branch. INFERRED: login CRC suppression and order,
 //! setter results, room fanout and idle selection, name errors, speaker consumption,
-//! local friends as QQ contacts, impression indexing, presence times, demand mail,
+//! local friends as QQ contacts, impression ordering, presence times, demand mail,
 //! expiry list replay, private record visibility, failure codes, notification order,
 //! and per-viewer gift trimming. NOT DERIVED: skill consumers, external providers,
-//! card economy, impression whitelist/reset, paid demand completion, GM authorization
+//! card economy, impression reset, paid demand completion, GM authorization
 //! on this transport or analytics processing.
 //! There is no client-triggered GM action, file delivery, or award path.
 
 mod social;
-pub(crate) use social::demand_mail;
 #[cfg(test)]
 mod tests;
 
@@ -160,8 +159,10 @@ impl ZoneService {
                 return Ok(vec![]);
             }
             // TGOnlineMultiGameRoom.OnlineRequest_PlusGameSettings 0x13aed64
-            // -> 0x152bff9 copies one DWORD. OnTGOnlineDelegate_ResPlusGameSettings.
-            // INFERRED: save and echo in A1FE only. No login consumer found.
+            // -> 0x152bff9 reads +0x210. A1FE 0x15355fa writes the same DWORD.
+            // OnNtfStartOnlineMatch reads GameSettingsPlus bit 0 for recording.
+            // INFERRED: retain per UIN and echo. NOT DERIVED: unsolicited replay.
+            // A134 carries A135 PlayerPreference, not these or room option bits.
             C2ZN_ReqSetPlayerMatchSettings::CMD => {
                 let r = decode::<C2ZN_ReqSetPlayerMatchSettings>(body)?;
                 self.store.save_setting(me, &r)?;
@@ -272,6 +273,7 @@ impl ZoneService {
         }
         let reason = ZONE_KICKOUTOFROOM_BY_ROOMOWNER;
         self.rooms.leave(target, reason)?;
+        self.pending.left_room(target);
         self.rooms.push(
             target,
             af_proto::room::ResLeaveMatchRoom {

@@ -172,8 +172,11 @@ names. A358 expands numbered ranges, so use labels like `Channel 1` and
 number from the position within the main channel. The client reserves `%` for
 the number position. The detailed directory replaces literal percent signs with spaces.
 
-A100 polls every four seconds. Each A102 clears and redraws the current
-sub-channel, including when the last room closes. The server derives lock,
+A100 polls every four seconds. The zone filters the current sub-channel by
+mode, map, spectator option and minimum player count (fighters inferred),
+then applies the requested offset and count. A102 sends up to 32 rows per
+packet. The first clears the list and the last triggers a redraw, including
+when the last room closes. The client sorts these rows. The server derives lock,
 in-match and full flags from live rooms and preserves the host's spectator
 option. The PH room-info-by-ID native returns without sending a request.
 
@@ -188,8 +191,28 @@ and change mode or map (A11E/A330/A11F). A601/A602 switches the caller between
 fighter and observer seats. A10F tells everyone where the player moved. PH uses
 two banks of 16 seats, with fighters first in each bank.
 
-A390/A391 returns up to 15 matches across all local channels. A392/A393 recommends
-a room with an open fighter seat. Both identify the room's main and sub-channel.
+A10A and A11E use the PH `DefaultEngine.ini` mode, map, capacity and rule
+tables. A refused create leaves the old room intact. A330 restores the current
+settings on refusal. A successful edit sends A11F to members and appears in
+the next A102 list and A105 entry. Capacity and password stay fixed. Team and
+free-for-all changes preserve seat numbers and readiness. A10D also accepts
+the observer camp. Ready players cannot move, and active rooms block edits.
+
+The ordinary client sends empty MapString and zero RecodeType and LiveDelaySec.
+Other values are unsupported. Applying UI restrictions at the zone and choosing
+generic failure codes are inferred. Per-map hero eligibility and server-side
+ready resets remain unverified. Set `AF_PH_CONFIG_DIR` to the installed
+`TGame/Config` to run the real-table tests outside the default install path.
+
+A104 uses the supplied map list and channel scope. Both quick paths check
+mode, submode, option bits, passwords, fighter seats and join flags. Map
+membership, first eligible room and A104 creation on a miss are inferred.
+The empty QuickEnter template has no derived defaults and returns a failure.
+
+A390/A391 returns up to 15 matches across all local channels. It distinguishes
+Hero from Advanced Hero and filters state, rules, options and vacant seats.
+A392/A393 recommends a room with an open fighter seat. Both replies identify
+the room's main and sub-channel.
 A direct A103 rechecks channel capacity and clan membership before moving the player.
 On a quick-game miss the client can start room creation. The zone infers
 reply order, generic refusal codes, first-free seat choice, flag matching and
@@ -197,8 +220,21 @@ room ordering. Search has no remote-zone ranking or progression checks.
 
 ### Starting a match
 
-When the owner presses Start, every member gets `ZN2C_NtfStartMatch` with the address in
-`[dedicated_server]`:
+A successful A113 sends the owner A114 and the room A11A. The owner and
+ready players receive DS credentials. Unready members see the start with empty
+DSInfo and need A115 to travel. This credential policy follows the travel
+branch in `TGOnlineMultiGameRoom.TGOnlineDelegateHandler_NotifyStartMatch`.
+A110 readies fighters and A111 readies observers. A watching host needs a
+ready fighter. PvE requires all non-host fighters to be ready.
+
+A115 must match the seat (0 fighter, 1 observer). Admission checks the room
+password at entry. The zone infers a one-use waiver for a matching invitation.
+A new arrival needs both the host option (0x8) and the game permission
+(0x4000). PvE permits a free observer seat when only the game permission
+is missing. Observation needs 0x20 and capacity. The zone reads stored
+permissions and has no DS progress feed. Retrying an active seat keeps its role.
+
+The following configuration selects the dedicated endpoint.
 
 ```toml
 [dedicated_server]
@@ -209,18 +245,41 @@ secret = "..."           # join tickets; the same text as in the Linux server's 
 lobby_port = 7791        # the dedicated server's TCP port for the tickets
 ```
 
-The client encrypts its UDP link with whatever key the lobby sends (TGame.exe socket constructor). With a
-`secret`, `crates/af-server/src/tickets.rs` gives every player an own random key and registers it with the
-player's name, camp, experience and items on the Linux server first; the protocol is described in that file. Start and
-late join fail when the server does not confirm. A player who joins the same match again keeps the key. The clan name is not sent yet.
-Without a secret everybody gets `key` or `key_file` (all zeros by default), which fits the Windows dedicated-server path of the
-Python server and a Linux server with open login. A new match also sends the
-room's mode, map, flags and player limit. The Linux server's lobby manager (`tools/afph/afph_lobbies.py`) starts an own match for
-each room with them and answers with its UDP port, which goes to the clients. A single server ignores them and plays its own map.
+With a `secret`, the zone registers each travelling player's key, name, camp,
+experience and items before sending the endpoint. Failed registration blocks
+travel. A retry keeps the key. Clan name is omitted. Without tickets or DSM,
+the zone only supplies a static endpoint and shared key.
 
-Inferred, not read from the game: A10B is followed by A105 for the creator (Python live result),
-camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
-`EPlayerState_*` value.
+#### Linux helper room line
+
+The ticket protocol in `crates/af-server/src/tickets.rs` keeps its four original
+decimal fields first. Read by name, ignore unknown fields and retain the old
+defaults for missing extensions. Only a new match includes the room line.
+
+```text
+room mode=4098 map=75 flags=20488 max=8 submode=0 ruletype=1 rulevalue=8 respawn=3 timelimit=8 rounds=0 kills=0 options=6
+```
+
+This extension is an inferred helper convention. Apply the stored mode, map,
+submode and flags with `TGGame.GameSpecificSettings` before play. Keep
+`max` as fighter capacity. `ruletype` and `rulevalue` preserve the selection.
+Pass the projected values below to the game and let its mode script set
+GoalScore and the replicated clock. DSM accepts only these four values.
+
+| Field | PH meaning |
+| --- | --- |
+| `respawn` | RespawnTime in seconds, independent of the limit |
+| `timelimit` | TimeLimit in minutes for type 1, default 10 for zero |
+| `rounds` | TargetRounds for type 2, default 9 for zero |
+| `kills` | TargetKills for type 3, positive only |
+
+Unused limits are zero. Type 0 with value 0 selects no limit. The `options`
+byte packs, from bit 0 to bit 7, friendly damage, throw weapon, flash/smoke
+allowed, headshot, disable armor, dynamic balance, auto balance and replace
+round count. Bit 2 inverts flag 0x800. See PH TGame.exe 0x1504fb0 and
+0x15051a9. The helper must implement these extensions to apply them. The
+native full room-update transport remains unverified. A114, A11A and A116
+have no match settings fields.
 
 ### Dedicated server manager (synthetic tests only)
 
@@ -421,7 +480,7 @@ open. The server does not guess a rotation or charge the player.
 
 ## Friends
 
-The game's own files call friends "SNS". The 46 layouts in `crates/af-proto/src/friend.rs` are
+The game's own files call friends "SNS". The layouts in `crates/af-proto/src/friend.rs` are
 generated from `proto_c2zn.tdr` the same way as the clan ones. Result codes come from the game's
 UnrealScript (`TGOnlineClient`, `GfxMovie_AddFriend`, `GfxMovie_GeneralPlayerList`,
 `TGUI_FriendList`).
@@ -431,25 +490,38 @@ plus names in A340), friend status, add by number or nickname, accept or refuse,
 blacklist add and remove, find a player, friend groups (add, rename, delete, move a friend),
 privacy flags, inviting a friend to your room and their answer, inviting idle players, following
 a friend (A317, then A120 into the room), player experience lookups and the online player list.
-Friends get a notice when you log in or out. Stored in `rs_friend`, `rs_enemy`,
-`rs_friend_group` and `rs_sns_privacy`.
+A326 carries login and logout. A303/A304 refresh the actual channel, room and
+individual match status. A33F supplies clan names for the A33E online list.
+Room invitations are scoped to both players, the room and the entry type.
 
-Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offline, 1 online,
-2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
-`InviteeUin` of A14C.
+Friend requests, replies and deletions use recipient-owned mailbox IDs.
+Online profiles receive A306, A308 or A324. AB02 restores saved messages on
+login, including gift requests and refusals. The server infers request ID
+allocation, duplicate handling and replay timing. With no saved A325, the
+profile advertises verification so PH can show the request. A saved zero
+still refuses it. The original initial flags, automatic acceptance,
+invitation timeouts and unsolicited movement updates remain unverified.
+
+PH impressions use the selectable IDs from DefaultUI.ini and TGameGfxUI.int.
+AC02 totals use zero-based array indices. Recent entries and A323 use the
+full IDs. New entries use `rs_friend_impression_ph`. The legacy table cannot
+represent these IDs and remains untouched. A319 checks the AskFor flag
+independently of Give. The installed PH catalog has no enabled AskFor rows.
 
 ## Player settings and friend extras
 
 The zone saves preferences and system bindings (A135, A141) and returns A134
 at profile publication. Comparing both login CRCs and replaying the A366 expiry
-list are inferred. FF04 and match flags (A1FD) are saved separately. Skill
-selection (A13B) has no confirmed PH consumer and is only decoded.
+list are inferred. A134 includes the saved A135 mode and map preferences.
+FF04 and A1FD are saved separately. A1FE echoes the player's A1FD flags.
+PH reads bit 0 for recording. No login replay or search use of A1FD was
+found. Skill selection (A13B) has no confirmed PH consumer and is only decoded.
 F203 controls personal record visibility. Team privacy is stored
 pending a verified team record path.
 
 The settings module also handles room owner kicks, idle players, name lookups,
 friend impressions and remarks, card lookups, gift requests and refusals. QQ
-lists use local contacts. The idle filter, impression indexing, presence times,
+lists use local contacts. The idle filter, impression ordering, presence times,
 mail replay and gift history visibility are inferred from PH client code.
 Card rewards, external invitations, zone transfers and live streams are unavailable.
 The zone validates file and analytics messages without acting on them. GM
