@@ -61,6 +61,7 @@ impl Metalib {
                         .transpose()?,
                     selector: (f[2] == ty::UNION).then(|| field_name(f[26])).transpose()?,
                     union_case: (f[0] != NONE).then_some(f[0]),
+                    union_range: None,
                     comment: None,
                 });
             }
