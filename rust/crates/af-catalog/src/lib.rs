@@ -180,6 +180,8 @@ pub struct Commodity {
     pub stack_prop: bool,
     /// First entry of bGiveAndAskable (TGUI_ShopItemList.UpdateListData).
     pub can_gift: bool,
+    /// TGUI_ShopItemList.UpdateListData uses bGiveAndAskable[1] for AskFor.
+    pub can_ask: bool,
 }
 
 impl Commodity {
@@ -322,6 +324,7 @@ impl Catalog {
                 on_sale_date: ue3::int(&m, "ItemOnSaleDate").unwrap_or(0),
                 recall_date: ue3::int(&m, "ItemRecallDate").unwrap_or(0),
                 stack_prop: ue3::boolean(&m, "bStackProp").unwrap_or(false),
+                can_ask: ue3::text(&m, "bGiveAndAskable").split(',').nth(1).is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
                 can_gift: ue3::text(&m, "bGiveAndAskable").split(',').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             };
             if cat.commodities.insert(id, c).is_some() {
@@ -419,6 +422,13 @@ RawCommodityDatas=(nCommodityID=200002, sItemName=\"AK47-R \", sCommodityType=\"
         assert_eq!(c.accessory_slot(100001), None);
         assert!(c.is_component(300121));
         let ak = c.commodity(200002).unwrap();
+        assert!(!ak.can_ask);
+        let gift = c.commodity(200001).unwrap();
+        assert!(gift.can_gift && !gift.can_ask);
+        let asks = String::from_utf8_lossy(COMMS).replace("(true,false)", "(false,true)");
+        let catalog = Catalog::from_plaintext(ITEMS, asks.as_bytes()).unwrap();
+        let ask = catalog.commodity(200001).unwrap();
+        assert!(ask.can_ask && !ask.can_gift);
         assert_eq!(ak.currency, Currency::Mp);
         assert_eq!(ak.prices, vec![750, 1500, 4500]);
         assert_eq!(ak.periods, vec![72, 168, 720]);

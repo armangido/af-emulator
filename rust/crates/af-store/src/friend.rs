@@ -1,6 +1,8 @@
 //! Friend, blacklist and friend-group storage (`rs_` tables, beside the Python server's own).
 
-use rusqlite::{OptionalExtension, params};
+use crate::mail::{NewMail, insert_mail};
+use af_proto::mail::{EOMI_ADDFRIEND, EOMI_ADDFRIEND_SUCC};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{Result, Store};
 
@@ -41,14 +43,87 @@ pub struct Contact {
     pub since: i64,
 }
 
+fn link(conn: &Connection, a: u32, b: u32, now: i64) -> Result<()> {
+    conn.execute("INSERT OR IGNORE INTO rs_friend(uin, friend_uin, since) VALUES (?1,?2,?3),(?2,?1,?3)", params![a, b, now])?;
+    Ok(())
+}
+
+fn unlink(conn: &Connection, a: u32, b: u32) -> Result<bool> {
+    Ok(conn.execute("DELETE FROM rs_friend WHERE (uin=?1 AND friend_uin=?2) OR (uin=?2 AND friend_uin=?1)", [a, b])? > 0)
+}
+
+fn cancel_requests(conn: &Connection, a: u32, b: u32) -> Result<()> {
+    conn.execute(
+        "DELETE FROM rs_mail_message WHERE operator_id=?3 AND
+         ((sender=?1 AND receiver=?2) OR (sender=?2 AND receiver=?1))",
+        params![a, b, EOMI_ADDFRIEND],
+    )?;
+    Ok(())
+}
+
 impl Store {
+    // TGMessageManager.SingleMessage holds both MsgId and RequestId.
+    // INFERRED: share the mailbox sequence across all SNS and gift messages.
+    // Keep only one unanswered request per direction, even across reconnects.
+    pub fn request_friend(&mut self, msg: &NewMail<'_>) -> Result<Option<u32>> {
+        let tx = self.conn.transaction()?;
+        let pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM rs_mail_message WHERE receiver=? AND sender=? AND operator_id=?)",
+            params![msg.receiver, msg.sender, EOMI_ADDFRIEND],
+            |r| r.get(0),
+        )?;
+        if pending {
+            return Ok(None);
+        }
+        let id = u32::try_from(insert_mail(&tx, msg)?).map_err(|_| crate::StoreError::Invalid("friend request ID overflow".into()))?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    // A307 supplies the request and proposer. Only its intended recipient
+    // may consume it. AB03 can also remove it before it is answered.
+    pub fn answer_friend(&mut self, request: u32, reply: &NewMail<'_>) -> Result<Option<u64>> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "DELETE FROM rs_mail_message WHERE id=? AND receiver=? AND sender=? AND operator_id=?",
+            params![request, reply.sender, reply.receiver, EOMI_ADDFRIEND],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        if reply.operator_id == EOMI_ADDFRIEND_SUCC {
+            link(&tx, reply.sender, reply.receiver, reply.sent_at)?;
+            cancel_requests(&tx, reply.sender, reply.receiver)?;
+        }
+        let id = insert_mail(&tx, reply)?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    // TGUI_FriendList.OnMoveFriendToBlackList_Confirm sends just A30B.
+    // Remove both directions and persist A324 together, including offline.
+    pub fn end_friendship(&mut self, notice: &NewMail<'_>, block: bool) -> Result<Option<u64>> {
+        let tx = self.conn.transaction()?;
+        let (a, b) = (notice.sender, notice.receiver);
+        let had = unlink(&tx, a, b)?;
+        if block {
+            cancel_requests(&tx, a, b)?;
+            tx.execute("INSERT OR IGNORE INTO rs_enemy(uin,enemy_uin,since) VALUES(?,?,?)", params![a, b, notice.sent_at])?;
+        }
+        let id = if had { Some(insert_mail(&tx, notice)?) } else { None };
+        tx.commit()?;
+        Ok(id)
+    }
+
     /// Friends of `uin`, oldest first.
     pub fn friends(&self, uin: u32) -> Result<Vec<Contact>> {
         let mut stmt = self.conn.prepare(
             "SELECT f.friend_uin, COALESCE(p.nickname, ''), f.group_id, f.chummy, f.since FROM rs_friend f
              LEFT JOIN player_profiles p ON p.uin = f.friend_uin WHERE f.uin = ? ORDER BY f.since, f.friend_uin",
         )?;
-        let rows = stmt.query_map([uin], |r| Ok(Contact { uin: r.get(0)?, nickname: r.get(1)?, group_id: r.get(2)?, chummy: r.get(3)?, since: r.get(4)? }))?;
+        let rows = stmt.query_map([uin], |r| {
+            Ok(Contact { uin: r.get(0)?, nickname: r.get(1)?, group_id: r.get(2)?, chummy: r.get(3)?, since: r.get(4)? })
+        })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -56,21 +131,16 @@ impl Store {
         Ok(self.conn.query_row("SELECT 1 FROM rs_friend WHERE uin = ? AND friend_uin = ?", [uin, other], |_| Ok(())).optional()?.is_some())
     }
 
-    /// Make `a` and `b` friends of each other (both in group 0). Also takes each off the
-    /// other's blacklist.
+    /// Seed a reciprocal relationship. A request must never silently unblock a contact.
     pub fn add_friends(&self, a: u32, b: u32, now: i64) -> Result<()> {
-        for (x, y) in [(a, b), (b, a)] {
-            self.conn.execute("INSERT OR IGNORE INTO rs_friend(uin, friend_uin, group_id, chummy, since) VALUES (?, ?, 0, 0, ?)", params![x, y, now])?;
-            self.conn.execute("DELETE FROM rs_enemy WHERE uin = ? AND enemy_uin = ?", [x, y])?;
+        if self.is_enemy(a, b)? || self.is_enemy(b, a)? || a == b {
+            return Err(crate::StoreError::Invalid("blocked or self friendship".into()));
         }
-        Ok(())
+        link(&self.conn, a, b, now)
     }
 
-    /// End the friendship both ways. Returns whether `a` had `b` as a friend.
     pub fn remove_friends(&self, a: u32, b: u32) -> Result<bool> {
-        let had = self.conn.execute("DELETE FROM rs_friend WHERE uin = ? AND friend_uin = ?", [a, b])? > 0;
-        self.conn.execute("DELETE FROM rs_friend WHERE uin = ? AND friend_uin = ?", [b, a])?;
-        Ok(had)
+        unlink(&self.conn, a, b)
     }
 
     pub fn set_friend_group(&self, uin: u32, friend: u32, group_id: i32) -> Result<bool> {
@@ -83,7 +153,8 @@ impl Store {
             "SELECT e.enemy_uin, COALESCE(p.nickname, ''), e.since FROM rs_enemy e
              LEFT JOIN player_profiles p ON p.uin = e.enemy_uin WHERE e.uin = ? ORDER BY e.since, e.enemy_uin",
         )?;
-        let rows = stmt.query_map([uin], |r| Ok(Contact { uin: r.get(0)?, nickname: r.get(1)?, group_id: 0, chummy: 0, since: r.get(2)? }))?;
+        let rows =
+            stmt.query_map([uin], |r| Ok(Contact { uin: r.get(0)?, nickname: r.get(1)?, group_id: 0, chummy: 0, since: r.get(2)? }))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -94,8 +165,12 @@ impl Store {
     /// Put `enemy` on `uin`'s blacklist; a friendship between them ends. Returns false if
     /// already listed.
     pub fn add_enemy(&self, uin: u32, enemy: u32, now: i64) -> Result<bool> {
-        self.remove_friends(uin, enemy)?;
-        Ok(self.conn.execute("INSERT OR IGNORE INTO rs_enemy(uin, enemy_uin, since) VALUES (?, ?, ?)", params![uin, enemy, now])? > 0)
+        let tx = self.conn.unchecked_transaction()?;
+        unlink(&tx, uin, enemy)?;
+        cancel_requests(&tx, uin, enemy)?;
+        let added = tx.execute("INSERT OR IGNORE INTO rs_enemy(uin, enemy_uin, since) VALUES (?, ?, ?)", params![uin, enemy, now])? > 0;
+        tx.commit()?;
+        Ok(added)
     }
 
     pub fn remove_enemy(&self, uin: u32, enemy: u32) -> Result<bool> {
@@ -126,8 +201,10 @@ impl Store {
 
     /// Delete a group; its friends move to group 0.
     pub fn delete_friend_group(&self, uin: u32, group_id: i32) -> Result<()> {
-        self.conn.execute("DELETE FROM rs_friend_group WHERE uin = ? AND group_id = ?", params![uin, group_id])?;
-        self.conn.execute("UPDATE rs_friend SET group_id = 0 WHERE uin = ? AND group_id = ?", params![uin, group_id])?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM rs_friend_group WHERE uin = ? AND group_id = ?", params![uin, group_id])?;
+        tx.execute("UPDATE rs_friend SET group_id = 0 WHERE uin = ? AND group_id = ?", params![uin, group_id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -137,7 +214,10 @@ impl Store {
     }
 
     pub fn set_sns_privacy(&self, uin: u32, flags: u16) -> Result<()> {
-        self.conn.execute("INSERT INTO rs_sns_privacy(uin, flags) VALUES (?, ?) ON CONFLICT(uin) DO UPDATE SET flags = excluded.flags", params![uin, flags])?;
+        self.conn.execute(
+            "INSERT INTO rs_sns_privacy(uin, flags) VALUES (?, ?) ON CONFLICT(uin) DO UPDATE SET flags = excluded.flags",
+            params![uin, flags],
+        )?;
         Ok(())
     }
 
@@ -170,8 +250,10 @@ mod tests {
         assert!(s.add_enemy(10001, 10002, 6).unwrap());
         assert!(!s.is_friend(10002, 10001).unwrap(), "blacklisting ends the friendship");
         assert!(!s.add_enemy(10001, 10002, 7).unwrap());
+        assert!(s.add_friends(10001, 10002, 8).is_err());
+        assert!(s.remove_enemy(10001, 10002).unwrap());
         s.add_friends(10001, 10002, 8).unwrap();
-        assert!(!s.is_enemy(10001, 10002).unwrap(), "becoming friends takes them off the blacklist");
+        assert!(!s.is_enemy(10001, 10002).unwrap());
         assert!(s.remove_friends(10002, 10001).unwrap());
         assert!(s.friends(10001).unwrap().is_empty());
 

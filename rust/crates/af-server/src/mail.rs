@@ -3,12 +3,10 @@
 //! The TDR C2ZNPkgBody union and generated layouts supply the wire fields. Script and
 //! Win32 evidence for their roles is cited at the branch that uses them.
 //!
-//! Inferred: profile publication order, replay and read retention, the offline friend
-//! blob's exact record base, using A31E for unread present replay, the order of inventory /
-//! gift-state updates before A508, and party/eligibility checks below. The PH client has
-//! a native offline gift-content parser. We use the known A31E representation rather
-//! than writing an unverified inner payload in AB02. The settings module
-//! handles gift requests, refusals and history trimming.
+//! INFERRED: profile timing, mailbox retention, request IDs, native blob lengths,
+//! gift-state update order and eligibility. NOT DERIVED: offline present body,
+//! extra result/deletion fields, total inbox limit. Unread presents still use
+//! A31E. The settings module handles gift requests, refusals and history trimming.
 
 use af_game::shop::{BuyRequest, build_commodity_props, quote};
 use af_game::Cost;
@@ -35,23 +33,57 @@ pub const MAIL_HANDLED: &[u16] = &[
 const LEAVE_MESSAGE_INTIMACY: i32 = 50;
 const CONFIRM_ITEM_CAP: usize = C2ZN_ResConfirmGift::SPEC.fields[3].capacity as usize;
 
-fn offline_friend_msg(row: Mail) -> ZN2C_OfflineMsg {
-    // FriendLeaveMessageTitle/Content xrefs 0x023da0b1 and 0x023e4d26. At 0x023e4d67
-    // the client takes ESI+0x3a to its NUL-terminated narrow-string converter (0x0051db40).
-    // Inferred list base: 2-byte Count + native MsgContent at 0x34 + 4-byte BlogField length.
-    // TGMessageManager.SingleMessage identifies the ID, sender, time and checked state.
-    ZN2C_OfflineMsg {
+// BlogField holds a packed native PH record. TGame 0x23e4d67 reads a narrow string at +0x3a. Time and read
+// bit are at +0xc83a/+0xc842 (0x23ee1a5/0x23ee16c), exactly 51200 bytes
+// after that string. See proto_c2zn AddFriendInfo and DemandInfo.
+fn offline_friend_msg(row: Mail) -> Result<ZN2C_OfflineMsg> {
+    use af_proto::settings::{C2ZN_ReqFriendDemand, EOMI_FRIENDDEMAND, EOMI_FRIENDDEMAND_FAIL};
+
+    fn remark_bytes(text: &str, field: af_proto::FieldSpec) -> Vec<u8> {
+        // All strings have already passed the TDR narrow-string codec.
+        let mut bytes: Vec<_> = text.chars().map(|ch| ch as u8).collect();
+        bytes.resize(field.string_capacity as usize, 0);
+        bytes
+    }
+    let mut blob = match row.operator_id {
+        EOMI_ADDFRIEND => {
+            // AskAddFriendTital 0x23bc777, DWORD at +0x13a (0x23a0337).
+            let req = af_proto::friend::C2ZN_ReqAddFriend::from_bytes(&row.content)?;
+            remark_bytes(&req.remark, AddFriendInfo::SPEC.fields[0])
+        }
+        EOMI_FRIENDDEMAND | EOMI_FRIENDDEMAND_FAIL => {
+            // 0x2397eda and 0x23a838f read a DWORD and WORD at +0x13a,
+            // +0x13e. DemandInfo.RequestId follows at +0x140 (0x23bc33a).
+            let req = C2ZN_ReqFriendDemand::from_bytes(&row.content)?;
+            let mut bytes = remark_bytes(&req.remark, DemandInfo::SPEC.fields[0]);
+            bytes.extend(req.commodity_id.to_le_bytes());
+            bytes.extend(req.price_index.to_le_bytes());
+            bytes
+        }
+        EOMI_FRIENDMSG => row.content,
+        // NOT DERIVED: additional content for results/deletion. Sender,
+        // operator, time and MsgId are all in the AB02 envelope.
+        _ => vec![],
+    };
+    if matches!(row.operator_id, EOMI_ADDFRIEND | EOMI_FRIENDDEMAND | EOMI_FRIENDDEMAND_FAIL) {
+        // NOT DERIVED: refusal padding. A31C has no RequestId. Keep it zero.
+        let request_id = if row.operator_id == EOMI_FRIENDDEMAND_FAIL { 0 } else {
+            u32::try_from(row.id).map_err(|_| af_store::StoreError::Invalid("SNS request ID overflow".into()))?
+        };
+        blob.extend(request_id.to_le_bytes());
+    }
+    Ok(ZN2C_OfflineMsg {
         msg_id: row.id,
-        operator_id: EOMI_FRIENDMSG,
+        operator_id: row.operator_id,
         sender_uin: u64::from(row.sender),
         sender_nickname: row.sender_nickname,
         msg_content: BlogField {
-            blob_len: row.content.len() as u32,
-            blob_data: row.content.into_iter().map(|byte| byte as i8).collect(),
+            blob_len: blob.len() as u32,
+            blob_data: blob.into_iter().map(|byte| byte as i8).collect(),
         },
         time: TdrDateTime::from_unix_utc(row.sent_at),
         flags: if row.is_read { EOMI_READ } else { 0 },
-    }
+    })
 }
 
 fn present_frame(id: u64, sender: u32, nickname: String, at: i64, info: FriendPresentInfo) -> Result<AppFrame> {
@@ -98,9 +130,9 @@ impl ZoneService {
         let mut presents = Vec::new();
         for row in self.store.mailbox(uin)? {
             match row.operator_id {
-                EOMI_FRIENDMSG => messages.push(offline_friend_msg(row)),
-                af_proto::settings::EOMI_FRIENDDEMAND | af_proto::settings::EOMI_FRIENDDEMAND_FAIL if !row.is_read => {
-                    presents.push(crate::settings::demand_mail(row)?);
+                EOMI_ADDFRIEND | EOMI_ADDFRIEND_SUCC | EOMI_ADDFRIEND_FAIL | EOMI_DELFREIND
+                | EOMI_FRIENDMSG | af_proto::settings::EOMI_FRIENDDEMAND | af_proto::settings::EOMI_FRIENDDEMAND_FAIL => {
+                    messages.push(offline_friend_msg(row)?);
                 }
                 EOMI_PRESENT if !row.is_read => {
                     let info = FriendPresentInfo::from_bytes(&row.content)?;
@@ -208,6 +240,9 @@ impl ZoneService {
         // The client never uses this request alone to grant a prop.
         let Some(sender_nick) = s.state.nickname.as_deref() else { return Ok(Vec::new()) };
         let Ok(receiver) = u32::try_from(req.receiver_uin) else { return Ok(Vec::new()) };
+        // NOT DERIVED: correlating EPLAYERMSGTYPE_DEMAND to an order.
+        // GfxMovie_ShopBuySingle.BuyCommodity passes BuyCommodity_BuySingle
+        // on the fallback path and PH A505 lacks a demand RequestId.
         if req.info.message_type != EPLAYERMSGTYPE_PRESENT || req.info.commodity_list.is_empty() {
             return Ok(Vec::new());
         }

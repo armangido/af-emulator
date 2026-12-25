@@ -221,6 +221,11 @@ fn two_personal_tickets_and_no_regular_room_or_stale_start() {
     assert!(!z.start_queued_match(p, &bad).unwrap());
     assert!(z.rooms.take_outbox(A).is_empty());
     assert!(z.start_queued_match(p, &a).unwrap());
+    assert_eq!(z.friend_status(A).status, af_proto::friend::state::IN_PERSONAL);
+    use af_proto::friend::{C2ZN_ReqTrackFriend, ZN2C_ResTrackFriend, ZONE_FAIL_IN_PM_MATCH};
+    let follow: ZN2C_ResTrackFriend = ask(&mut z, J, C2ZN_ReqTrackFriend { friend_uin: A.into(), type_: 1 });
+    assert_eq!(follow.result, ZONE_FAIL_IN_PM_MATCH);
+    assert_eq!(follow.friend_address, Default::default());
     assert!(!z.start_queued_match(p, &a).unwrap());
     let ticket = &listener.join().unwrap()[0];
     assert!(ticket.contains("room mode=5 map=9 flags=17 max=2"));
@@ -745,6 +750,7 @@ fn happy_start_and_single_ticket_release_require_the_last_exit() {
         assert_eq!(r.result_code, HAPPYMATCH_SUCESS);
     }
     assert!(z.start_queued_match(pool, &allocation(false)).unwrap());
+    assert_eq!(z.friend_status(B).status, af_proto::friend::state::IN_HAPPY);
     assert_eq!(listener.join().unwrap().len(), 1);
     for u in [A, B] {
         assert!(z.matchmodes.single_busy());

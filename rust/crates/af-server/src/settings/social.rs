@@ -2,10 +2,21 @@
 use super::*;
 use af_proto::friend::sns_err;
 use af_store::{
-    mail::{Mail, NewMail},
+    mail::NewMail,
     settings::Impression,
 };
 use af_tdr::TdrDateTime;
+
+// PH DefaultUI.ini [TGameGfxUI.GfxMovie_PlayerDetailInfo] has 48
+// ImpressionData rows, ImpId 1001..1048. OnStart replaces ImpNick with
+// TGameGfxUI.int ImpressionName{index}. LoadFriendImpressionData omits
+// empty labels. 0x150aea1 writes the actual ID unchanged into AC03.
+fn impression_index(id: i32) -> Option<usize> {
+    match id {
+        1001..=1006 | 1017..=1026 | 1033..=1042 => Some((id - 1001) as usize),
+        _ => None,
+    }
+}
 
 impl ZoneService {
     pub(super) fn social_settings(&mut self, c: &Client, req: &ClientFrame) -> Result<Vec<AppFrame>> {
@@ -59,13 +70,11 @@ impl ZoneService {
             // 0x151a402 checks SNS_ERR_SUCC then uses the target and ID.
             C2ZN_ReqSetFriendMaluation::CMD => {
                 let r = decode::<C2ZN_ReqSetFriendMaluation>(body)?;
-                // INFERRED: nonzero ID as index in the 256-bit mask. The
-                // script skips zero in NewImpIdList. NOT DERIVED: config
-                // whitelist and reset periods. Limit applies per friendship.
-                let result = if !(1..256).contains(&r.id) {
+                // NOT DERIVED: any time-based reset. EvaluateData belongs to the friendship.
+                let result = if impression_index(r.id).is_none() {
                     SNS_FAIL_WRONG_FMID
                 } else if let Ok(friend) = u32::try_from(r.friend_uin) {
-                    match self.store.impress(me, friend, r.id as u8)? {
+                    match self.store.impress(me, friend, r.id)? {
                         Impression::Added => sns_err::SUCC,
                         Impression::Full => SNS_FAIL_WRONG_FM_FULL,
                         Impression::Duplicate => SNS_FAIL_WRONG_FM_DONE,
@@ -100,11 +109,13 @@ impl ZoneService {
                     m.maluation_times = vec![0; 256];
                     // INFERRED: newest first and saturate rather than wrap.
                     for (author, id) in self.store.impressions(u)? {
-                        let i = usize::from(id);
+                        // OnGetFriendsImpression indexes ImpressionData for totals,
+                        // but calls FindImpressionById for the recent entries.
+                        let Some(i) = impression_index(id) else { continue };
                         m.maluation_flags[i / 64] |= 1 << (i % 64);
                         m.maluation_times[i] = m.maluation_times[i].saturating_add(1);
                         if m.new_uin.len() < 10 {
-                            m.new_maluation.push(id.into());
+                            m.new_maluation.push(id);
                             m.new_uin.push(author.into());
                         }
                     }
@@ -312,7 +323,10 @@ impl ZoneService {
             Some(SNS_FRIENDDEMAND_NOTFRIEND)
         } else if self.store.nickname_of(payer)?.is_none()
             || !self.catalog.commodity(r.commodity_id).is_some_and(|item| {
-                item.can_gift && item.price(usize::from(r.price_index)).is_some() && item.period(usize::from(r.price_index)).is_some()
+                // TGUI_ShopItemList.UpdateListData hides AskFor on GP
+                // rows and uses the second flag independently of Give.
+                let index = usize::from(r.price_index);
+                item.currency != af_catalog::Currency::Gp && item.can_ask && item.price(index).is_some() && item.period(index).is_some()
             })
         {
             Some(sns_err::FAIL)
@@ -372,20 +386,8 @@ impl ZoneService {
     }
 }
 
-// INFERRED: TGUI_FriendList.GetMessageDetail and the EOMI_FRIENDDEMAND
-// mailbox types identify persisted requests/refusals. Use the mailbox ID
-// as RequestId, original timestamp, unread replay via the same A31A/A31C.
-pub(crate) fn demand_mail(row: Mail) -> Result<AppFrame> {
-    demand_frame(
-        row.id,
-        row.sender,
-        row.sender_nickname,
-        row.sent_at,
-        C2ZN_ReqFriendDemand::from_bytes(&row.content)?,
-        row.operator_id == EOMI_FRIENDDEMAND_FAIL,
-    )
-}
-
+// TGMessageManager.SingleMessage. INFERRED: use the mailbox ID as
+// RequestId. Online delivery only. AB02 carries the native form at login.
 fn demand_frame(id: u64, sender: u32, nickname: String, time: i64, r: C2ZN_ReqFriendDemand, refused: bool) -> Result<AppFrame> {
     let time = TdrDateTime::from_unix_utc(time);
     if refused {
@@ -414,4 +416,29 @@ fn demand_frame(id: u64, sender: u32, nickname: String, time: i64, r: C2ZN_ReqFr
         }
         .frame()?)
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "set AF_PH_CONFIG_DIR to the installed PH TGame/Config"]
+fn installed_ph_friend_choices() {
+    use af_catalog::{Catalog, decrypt, ue3};
+    let dir = std::path::PathBuf::from(std::env::var_os("AF_PH_CONFIG_DIR").unwrap());
+    let read = |name: &str| decrypt(&std::fs::read(dir.join(name)).unwrap(), name).unwrap();
+    let ui = read("DefaultUI.ini");
+    let labels = read("../Localization/INT/TGameGfxUI.int");
+    let text = String::from_utf8_lossy(&labels).replace('\0', "");
+    let mut rows = 0;
+    let entries = ue3::rows(&ui, b"ImpressionData").chain(ue3::rows(&ui, b".ImpressionData"));
+    for (i, row) in entries.enumerate() {
+        let id = ue3::int(&ue3::fields(row), "ImpId").unwrap();
+        let key = format!("ImpressionName{i}=");
+        let label = text.lines().find_map(|s| s.trim().strip_prefix(&key)).unwrap();
+        assert_eq!(impression_index(id), (label != "\"\"").then_some(i));
+        rows += 1;
+    }
+    assert_eq!(rows, 48);
+    let catalog = Catalog::load_dir(&dir).unwrap();
+    assert!(catalog.commodities.values().any(|c| c.can_gift));
+    assert!(!catalog.commodities.values().any(|c| c.can_ask));
 }

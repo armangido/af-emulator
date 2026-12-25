@@ -34,6 +34,7 @@ const ZONE_SPECS: &[&[Spec]] = &[
     crate::clan_groups::GROUPS_SPECS,
     crate::expiry::EXPIRY_SPECS,
     crate::friend::FRIEND_SPECS,
+    crate::friend::ONLINE_CLAN_SPECS,
     crate::teams::TEAMS_SPECS,
     crate::settings::SETTINGS_SPECS,
     crate::mission::MISSION_SPECS,
@@ -42,6 +43,7 @@ const ZONE_SPECS: &[&[Spec]] = &[
     crate::matchmodes::MATCHMODES_SPECS,
     crate::records::RECORDS_SPECS,
     MAIL_SPECS,
+    crate::mail::FRIEND_BLOB_SPECS,
     crate::achievement::ACHIEVEMENT_SPECS,
 ];
 
@@ -64,6 +66,7 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
     crate::clan_extra::UPDATE_MACROS,
     crate::expiry::EXPIRY_MACROS,
     crate::friend::FRIEND_MACROS,
+    crate::friend::ONLINE_CLAN_MACROS,
     crate::teams::TEAMS_MACROS,
     crate::teams::TEAM_VALUES,
     crate::friend::FRIEND_ENUM_MACROS,

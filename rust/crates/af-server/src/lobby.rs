@@ -167,7 +167,7 @@ impl ZoneService {
             create_time: player_db::calendar(s.player_times.created),
             // TGUI_FriendList.SavePrivateSettings -> A325. TGame 0x13d570a reads
             // the entire word at +0x80, including GfxMovie_PlayerDetailInfo.SetMyCardInfo bits.
-            privacy_flags: self.store.sns_privacy(s.state.uin)?.unwrap_or_default(),
+            privacy_flags: self.friend_privacy(s.state.uin)?,
             // TGOnlinePlayerData.EquipedAchiCardID, TGAchievementManager.GetAchiePoint
             // and GfxMovie_AchievementSystem.UpdateCurrentLiBagData (A005 mapping inferred).
             card_id: self.store.player_card(s.state.uin)?.unwrap_or(crate::achievements::DEFAULT_CARD),

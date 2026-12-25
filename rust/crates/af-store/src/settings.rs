@@ -24,13 +24,14 @@ CREATE TABLE IF NOT EXISTS rs_friend_remark (
     PRIMARY KEY (uin, friend),
     FOREIGN KEY (uin, friend) REFERENCES rs_friend(uin, friend_uin) ON DELETE CASCADE
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS rs_friend_impression (
+-- The old byte-only table cannot contain any PH ImpId. Leave it untouched.
+CREATE TABLE IF NOT EXISTS rs_friend_impression_ph (
     seq INTEGER PRIMARY KEY, author INTEGER NOT NULL, friend INTEGER NOT NULL,
-    impression INTEGER NOT NULL CHECK (impression BETWEEN 1 AND 255),
+    impression INTEGER NOT NULL CHECK (impression BETWEEN 1001 AND 1048),
     UNIQUE (author, friend, impression),
     FOREIGN KEY (author, friend) REFERENCES rs_friend(uin, friend_uin) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS rs_impression_target ON rs_friend_impression(friend,seq);
+CREATE INDEX IF NOT EXISTS rs_impression_ph_target ON rs_friend_impression_ph(friend,seq);
 CREATE TABLE IF NOT EXISTS rs_sns_presence (
     uin INTEGER PRIMARY KEY REFERENCES player_profiles(uin) ON DELETE CASCADE,
     login INTEGER NOT NULL DEFAULT 0, logout INTEGER NOT NULL DEFAULT 0
@@ -115,7 +116,7 @@ impl Store {
              FROM rs_friend f
              LEFT JOIN rs_friend_remark r ON r.uin=f.uin AND r.friend=f.friend_uin
              LEFT JOIN rs_sns_presence p ON p.uin=f.friend_uin
-             LEFT JOIN rs_friend_impression i ON i.author=f.uin AND i.friend=f.friend_uin
+             LEFT JOIN rs_friend_impression_ph i ON i.author=f.uin AND i.friend=f.friend_uin
              WHERE f.uin=? ORDER BY i.seq",
         )?;
         let mut annotations = HashMap::new();
@@ -134,10 +135,10 @@ impl Store {
     }
 
     // GfxMovie_PlayerDetailInfo.OnChooseImpression caps each author's EvaluateData at three.
-    pub fn impress(&mut self, author: u32, friend: u32, id: u8) -> Result<Impression> {
+    pub fn impress(&mut self, author: u32, friend: u32, id: i32) -> Result<Impression> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (count, seen): (u8, bool) = tx.query_row(
-            "SELECT count(*),count(*) FILTER(WHERE impression=?) FROM rs_friend_impression WHERE author=? AND friend=?",
+            "SELECT count(*),count(*) FILTER(WHERE impression=?) FROM rs_friend_impression_ph WHERE author=? AND friend=?",
             params![id, author, friend],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -148,7 +149,7 @@ impl Store {
             return Ok(Impression::Full);
         }
         let added = tx.execute(
-            "INSERT INTO rs_friend_impression(author,friend,impression)
+            "INSERT INTO rs_friend_impression_ph(author,friend,impression)
             SELECT uin,friend_uin,? FROM rs_friend WHERE uin=? AND friend_uin=?",
             params![id, author, friend],
         )?;
@@ -156,10 +157,10 @@ impl Store {
         Ok(if added == 1 { Impression::Added } else { Impression::NotFriend })
     }
 
-    pub fn impressions(&self, friend: u32) -> Result<Vec<(u32, u8)>> {
+    pub fn impressions(&self, friend: u32) -> Result<Vec<(u32, i32)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT author,impression FROM rs_friend_impression WHERE friend=? ORDER BY seq DESC")?;
+            .prepare("SELECT author,impression FROM rs_friend_impression_ph WHERE friend=? ORDER BY seq DESC")?;
         Ok(stmt
             .query_map([friend], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)

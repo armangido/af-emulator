@@ -460,6 +460,7 @@ impl ZoneService {
 
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
+        self.pending.disconnect(uin);
         self.ds_matches.refresh.remove(&uin);
         if let Err(e) = self.team_disconnect(uin) { eprintln!("[af-server] leaving party failed: {e}"); }
         // A005 LastLogoutTime (PH PlayerInfo). Only profile_frames records a
@@ -483,12 +484,17 @@ impl ZoneService {
         {
             eprintln!("[af-server] uin {uin}: telling friends about the logout failed: {e}");
         }
-        // A401/A404/A406 are live chat. Unread A31A/A31C replay from the
-        // mailbox at login, so discard their in-flight copies as well.
+        // A401/A404/A406 are live chat. AB02 restores persisted SNS messages
+        // at login, so discard their in-flight copies as well.
         if let Some(outbox) = self.rooms.outbox.get_mut(&uin) {
-            use af_proto::{chat, settings};
+            use af_proto::{chat, friend, mail, settings};
             outbox.retain(|f| !matches!(f.cmd,
                 settings::ZN2C_NtfChatSystem::CMD | chat::ZN2C_NtfChatBroadcast::CMD | chat::ZN2C_NtfChatP2P::CMD
+                // The next profile restores the current list and AB02 mailbox.
+                | friend::ZN2C_ReqAddFriend::CMD | friend::ZN2C_ResAddFriend::CMD | friend::ZN2C_NtfBeDelFriend::CMD
+                | friend::ZN2C_NtfFriendLoginOut::CMD | friend::ZN2C_NtfSnsInfoList::CMD | friend::ZN2C_NtfFriendName::CMD
+                | friend::ZN2C_ReqInviteFriend::CMD | friend::ZN2C_ResInviteFriend::CMD | friend::ZN2C_NtfInvitedIntoRoom::CMD
+                | mail::ZN2C_NtfPresentMessage::CMD
                 | settings::ZN2C_ReqFriendDemand::CMD | settings::ZN2C_ResFriendDemand::CMD
             ));
         }
@@ -577,6 +583,7 @@ impl ZoneService {
             cmd::REQ_LEAVEMATCHROOM => {
                 let r: ReqLeaveMatchRoom = decode(body)?;
                 let left = self.rooms.leave(uin, r.0)?;
+                self.pending.left_room(uin);
                 let result = if left.is_some() { err::ZONE_SUCC } else { room_err::BADROOMID };
                 Ok(vec![ResLeaveMatchRoom { result, reason: r.0 }.frame()?])
             }
@@ -681,6 +688,7 @@ impl ZoneService {
 
     /// Leave the current room before creating or entering another (the leaver gets A108).
     fn leave_first(&mut self, uin: u32) -> Result<Vec<AppFrame>> {
+        self.pending.left_room(uin);
         Ok(match self.rooms.leave(uin, 0)? {
             Some(_) => vec![ResLeaveMatchRoom { result: err::ZONE_SUCC, reason: 0 }.frame()?],
             None => Vec::new(),
@@ -1045,6 +1053,10 @@ mod tests {
         }
         let room = z.rooms.room_of(a.uin).unwrap();
         assert!(room.playing && room.tickets.is_some());
+        // A returned participant and a late arrival are both waiting.
+        assert_eq!(z.friend_status(a.uin).status, af_proto::friend::state::ONLINE);
+        assert_eq!(z.friend_status(b.uin).status, af_proto::friend::state::IN_GAME);
+        assert_eq!(z.friend_status(c.uin).status, af_proto::friend::state::ONLINE);
         assert_eq!(room.member(b.uin).unwrap().state, player::STATE_IN_MATCH);
         assert_eq!(room.member(a.uin).unwrap().state, player::STATE_UNREADY);
 

@@ -381,31 +381,37 @@ fn impression_words_counts_recent_authors_and_private_remarks() {
     send(&mut z, &mut a, &mark);
     assert!(z.store.friend_annotations(A).unwrap().is_empty());
     z.store.add_friends(A, B, 50).unwrap();
+    z.on_disconnect(B);
     assert!(send(&mut z, &mut a, &mark).is_empty());
     let set = |z: &mut ZoneService, c: &mut Client, id| {
         one::<ZN2C_ResSetFriendMaluation>(&send(z, c, &C2ZN_ReqSetFriendMaluation { friend_uin: B.into(), id })).result
     };
-    assert_eq!(set(&mut z, &mut c, 1), sns_err::FAIL);
+    assert_eq!(set(&mut z, &mut c, 1001), sns_err::FAIL);
     assert_eq!(set(&mut z, &mut a, 0), SNS_FAIL_WRONG_FMID);
-    assert_eq!(set(&mut z, &mut a, 256), SNS_FAIL_WRONG_FMID);
-    for id in [1, 64, 255] {
+    for id in [1, 255, 1000, 1007, 1016, 1027, 1032, 1043, 1048, 1049] {
+        assert_eq!(set(&mut z, &mut a, id), SNS_FAIL_WRONG_FMID);
+    }
+    for id in [1001, 1017, 1042] {
         assert_eq!(set(&mut z, &mut a, id), sns_err::SUCC)
     }
-    assert_eq!(set(&mut z, &mut a, 1), SNS_FAIL_WRONG_FM_DONE);
-    assert_eq!(set(&mut z, &mut a, 2), SNS_FAIL_WRONG_FM_FULL);
+    assert_eq!(set(&mut z, &mut a, 1001), SNS_FAIL_WRONG_FM_DONE);
+    assert_eq!(set(&mut z, &mut a, 1002), SNS_FAIL_WRONG_FM_FULL);
     z.store.add_friends(C, B, 51).unwrap();
-    assert_eq!(set(&mut z, &mut c, 64), sns_err::SUCC);
+    assert_eq!(set(&mut z, &mut c, 1017), sns_err::SUCC);
+    z.on_connect(B);
+    let restored: ZN2C_NtfSnsInfoList = one(&login(&mut z, &mut b, 0, 0));
+    assert!(restored.friend_list.iter().all(|f| f.remark.is_empty()));
     let get = C2ZN_ReqGetFriendMaluation { friend_uin: B.into() };
     let reply: ZN2C_ResGetFriendMaluation = one(&send(&mut z, &mut b, &get));
     let m = reply.friend_maluation;
     assert_eq!(reply.result, sns_err::SUCC);
-    assert_eq!(m.maluation_flags, [2, 1, 0, 1 << 63]);
-    assert_eq!(m.maluation_times[64], 2);
-    assert_eq!(m.new_maluation[..4], [64, 255, 64, 1]);
+    assert_eq!(m.maluation_flags, [1 | 1 << 16 | 1 << 41, 0, 0, 0]);
+    assert_eq!(m.maluation_times[16], 2);
+    assert_eq!(m.new_maluation[..4], [1017, 1042, 1017, 1001]);
     assert_eq!(m.new_uin[..2], [u64::from(C), u64::from(A)]);
     let owner: ZN2C_NtfSnsInfoList = one(&z.sns_frames(A).unwrap());
     assert_eq!(owner.friend_list[0].remark, "Squad");
-    assert_eq!(owner.friend_list[0].maluation, [1, 64, 255]);
+    assert_eq!(owner.friend_list[0].maluation, [1001, 1017, 1042]);
     let peer: ZN2C_NtfSnsInfoList = one(&z.sns_frames(B).unwrap());
     assert!(peer.friend_list[0].remark.is_empty());
     z.store.remove_friends(A, B).unwrap();
@@ -538,6 +544,9 @@ fn request_and_refusal_are_scoped_to_parties_cart_and_id() {
         SNS_FRIENDDEMAND_NOTFRIEND
     );
     z.store.add_friends(A, B, 1).unwrap();
+    // Give alone never enables the AskFor button.
+    assert_eq!(one::<ZN2C_ResFriendDemand>(&send(&mut z, &mut a, &ask)).result, sns_err::FAIL);
+    z.catalog.commodities.get_mut(&200002).unwrap().can_ask = true;
     let bad = C2ZN_ReqFriendDemand {
         price_index: 99,
         ..ask.clone()
@@ -545,16 +554,23 @@ fn request_and_refusal_are_scoped_to_parties_cart_and_id() {
     assert_eq!(one::<ZN2C_ResFriendDemand>(&send(&mut z, &mut a, &bad)).result, sns_err::FAIL);
     assert!(send(&mut z, &mut a, &ask).is_empty());
     assert!(z.rooms.take_outbox(B).is_empty());
-    let req: ZN2C_ReqFriendDemand = one(&login(&mut z, &mut b, 0, 0));
-    assert_eq!(req.consignee_uin, u64::from(A));
-    assert_eq!(req.consignee_nickname, "Ana");
-    assert_eq!(req.remark, "please");
+    use af_proto::mail::ZN2C_NtfOfflineMsgList;
+    // A player still loading receives the persistent AB02 form only.
+    let inbox = login(&mut z, &mut b, 0, 0);
+    assert!(!inbox.iter().any(|f| f.cmd == ZN2C_ReqFriendDemand::CMD));
+    let req = one::<ZN2C_NtfOfflineMsgList>(&inbox).msg_list.remove(0);
+    assert_eq!((req.operator_id,req.sender_uin,req.sender_nickname.as_str()),(EOMI_FRIENDDEMAND,u64::from(A),"Ana"));
+    let bytes: Vec<u8> = req.msg_content.blob_data.iter().map(|&b| b as u8).collect();
+    assert_eq!(&bytes[..7],b"please\0");
+    assert_eq!(&bytes[256..260], &ask.commodity_id.to_le_bytes());
+    assert_eq!(&bytes[260..262], &ask.price_index.to_le_bytes());
+    assert_eq!(&bytes[262..], &(req.msg_id as u32).to_le_bytes());
     let refusal = C2ZN_ResFriendDemand {
-        request_id: req.request_id,
+        request_id: req.msg_id as u32,
         result: SNS_FRIENDDEMAND_REFUSE,
         consignee_uin: A.into(),
-        commodity_id: req.commodity_id,
-        price_index: req.price_index,
+        commodity_id: ask.commodity_id,
+        price_index: ask.price_index,
         remark: String::new(),
     };
     send(&mut z, &mut c, &refusal);
@@ -579,18 +595,22 @@ fn request_and_refusal_are_scoped_to_parties_cart_and_id() {
     let reply: ZN2C_ResFriendDemand = one(&z.rooms.take_outbox(A));
     assert_eq!(reply.result, SNS_FRIENDDEMAND_REFUSE);
     assert_eq!((reply.payer_uin, reply.payer_nick_name.as_str()), (u64::from(B), "Ben"));
-    assert_eq!(one::<ZN2C_ResFriendDemand>(&z.mail_frames(A).unwrap()), reply);
+    let saved = one::<ZN2C_NtfOfflineMsgList>(&z.mail_frames(A).unwrap()).msg_list.remove(0);
+    assert_eq!((saved.msg_id,saved.operator_id,saved.sender_uin), (reply.msg_id,EOMI_FRIENDDEMAND_FAIL,u64::from(B)));
     send(&mut z, &mut b, &refusal);
     assert!(z.rooms.take_outbox(A).is_empty());
     assert!(z.store.mailbox(B).unwrap().is_empty());
     assert!(z.store.player_gifts(A).unwrap().is_empty());
     send(&mut z, &mut a, &ask);
+    let live: ZN2C_ReqFriendDemand = one(&z.rooms.take_outbox(B));
+    assert_eq!((live.consignee_uin,live.remark.as_str()),(u64::from(A),"please"));
+    assert_ne!(live.msg_id,req.msg_id);
     z.on_disconnect(B);
     z.on_connect(B);
     let mut replay = login(&mut z, &mut b, 0, 0);
     replay.extend(z.rooms.take_outbox(B));
-    assert_eq!(replay.iter().filter(|f| f.cmd == ZN2C_ReqFriendDemand::CMD).count(), 1);
-    assert_ne!(one::<ZN2C_ReqFriendDemand>(&replay).request_id, req.request_id);
+    assert!(!replay.iter().any(|f| f.cmd == ZN2C_ReqFriendDemand::CMD));
+    assert_eq!(one::<ZN2C_NtfOfflineMsgList>(&replay).msg_list[0].msg_id,live.msg_id);
 }
 #[test]
 fn trimming_does_not_delete_unclaimed_gifts_or_peer_history() {

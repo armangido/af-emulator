@@ -421,7 +421,7 @@ open. The server does not guess a rotation or charge the player.
 
 ## Friends
 
-The game's own files call friends "SNS". The 46 layouts in `crates/af-proto/src/friend.rs` are
+The game's own files call friends "SNS". The layouts in `crates/af-proto/src/friend.rs` are
 generated from `proto_c2zn.tdr` the same way as the clan ones. Result codes come from the game's
 UnrealScript (`TGOnlineClient`, `GfxMovie_AddFriend`, `GfxMovie_GeneralPlayerList`,
 `TGUI_FriendList`).
@@ -431,12 +431,23 @@ plus names in A340), friend status, add by number or nickname, accept or refuse,
 blacklist add and remove, find a player, friend groups (add, rename, delete, move a friend),
 privacy flags, inviting a friend to your room and their answer, inviting idle players, following
 a friend (A317, then A120 into the room), player experience lookups and the online player list.
-Friends get a notice when you log in or out. Stored in `rs_friend`, `rs_enemy`,
-`rs_friend_group` and `rs_sns_privacy`.
+A326 carries login and logout. A303/A304 refresh the actual channel, room and
+individual match status. A33F supplies clan names for the A33E online list.
+Room invitations are scoped to both players, the room and the entry type.
 
-Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offline, 1 online,
-2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
-`InviteeUin` of A14C.
+Friend requests, replies and deletions use recipient-owned mailbox IDs.
+Online profiles receive A306, A308 or A324. AB02 restores saved messages on
+login, including gift requests and refusals. The server infers request ID
+allocation, duplicate handling and replay timing. With no saved A325, the
+profile advertises verification so PH can show the request. A saved zero
+still refuses it. The original initial flags, automatic acceptance,
+invitation timeouts and unsolicited movement updates remain unverified.
+
+PH impressions use the selectable IDs from DefaultUI.ini and TGameGfxUI.int.
+AC02 totals use zero-based array indices. Recent entries and A323 use the
+full IDs. New entries use `rs_friend_impression_ph`. The legacy table cannot
+represent these IDs and remains untouched. A319 checks the AskFor flag
+independently of Give. The installed PH catalog has no enabled AskFor rows.
 
 ## Player settings and friend extras
 
@@ -449,7 +460,7 @@ pending a verified team record path.
 
 The settings module also handles room owner kicks, idle players, name lookups,
 friend impressions and remarks, card lookups, gift requests and refusals. QQ
-lists use local contacts. The idle filter, impression indexing, presence times,
+lists use local contacts. The idle filter, impression ordering, presence times,
 mail replay and gift history visibility are inferred from PH client code.
 Card rewards, external invitations, zone transfers and live streams are unavailable.
 The zone validates file and analytics messages without acting on them. GM
