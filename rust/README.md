@@ -106,7 +106,7 @@ Still inferred, to confirm in a live session:
 crates/af-tdr      TDR codec, zone app frames, read-only proto_c2zn.tdr reader
 crates/af-proto    message structs + IDs, verified against the metalib
 crates/af-config   server.toml
-crates/af-catalog  encrypted item/commodity library reader
+crates/af-catalog  encrypted item, commodity and achievement library reader
 crates/af-game     player state, inventory, renew, shop rules (pure logic)
 crates/af-store    SQLite, schema-compatible with the Python server's database
 crates/af-net      login and connection: AUTH/AP, DIR, TACC role query, TPDU, ciphers, sessions
@@ -277,6 +277,27 @@ and game-specific chat channels remain outside this implementation.
 ## Web site
 
 `crates/af-server/src/web.rs` serves a registration page (`/register`) and an admin panel (`/admin`) next to the game listeners, configured in `[web]`. Registration uses the same account rules and verifiers as `account-create` and stores the visitor's address; the admin panel lists the server's state and accounts and can create accounts, set passwords and disable or enable logins (the `status` column the AUTH check already reads). Per player it edits the wallet, adds Mall commodities to storage (`af_game::shop::build_commodity_props`, as a purchase does), removes items (`Inventory::remove_tree`, as drop and expiry do) and sends operator gifts; wallet and item edits are refused while the UIN is in `ZoneService::online`, since the connection's own `PlayerState` is saved over the database. Operator gifts are rows in `rs_mail_purchase`/`rs_mail_gift` with the receiver as payer (the table needs a real profile) and the chosen sender name as `payer_nickname`, so they arrive through the existing A007 gift list and A008 claim; they are pushed at once to an online receiver. That the client shows such a gift as received from that name follows from `UpdateGiftList` reading `PayerNickName` and `Type`, not from a live test. Every panel change and registration goes to `rs_admin_log` (`af-store/src/admin.rs`) with what is needed to undo it; undo refuses when the current state no longer matches what was logged. `registration_access` and `admin_access` (`local`, `lan`, `any`) are checked against each visitor's address; both default to `local`. The admin panel stays off without a password, uses an HttpOnly SameSite=Strict cookie and a per-session form token, and locks an address out after 5 wrong passwords. Plain HTTP with std only, no extra dependencies.
+
+## Achievements and player cards
+
+C001–C012 cover category progress, earned cards, new completions, card edits, score,
+recent and per-level history, friend checks, card lookups, match card notices and
+score awards. The server loads 355 IDs across 440 stages from
+`DefaultTGAchievementSystem.ini` and six item bundles from `DefaultTGAchievementAward.ini`.
+Set `AF_PH_CONFIG_DIR` to the installed `TGame/Config` directory when running tests
+to exercise the full catalogs. SQLite stores progress, first completions, claims
+and the equipped card. A claim commits with the inventory and uses the shop's A00A path.
+
+Clan membership, friend count, GP/AP spending and storage size use server data.
+Match settlement should call `ZoneService::record_achievement_progress(uin, id, total)`
+with an absolute verified counter or 1 for a completed event, then deliver the returned
+C005 frames to that player. Kills, wins, mode objectives and QT voice conditions
+still need settlement. C00C cannot supply a counter.
+
+The current-stage encoding, timestamp units, rejection codes, C010 audience and
+C012-before-A00A order are inferred. The movie disables claims after any award bit
+is set. There is no monthly reset or activity-day eligibility rule yet. See
+`crates/af-server/src/achievements.rs` for the script references.
 
 ## Next milestones
 

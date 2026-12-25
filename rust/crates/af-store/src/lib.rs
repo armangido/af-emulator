@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod achievement;
 pub mod admin;
 pub mod clan;
 pub mod friend;
@@ -121,6 +122,7 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(clan::CLAN_SCHEMA)?;
         conn.execute_batch(friend::FRIEND_SCHEMA)?;
+        conn.execute_batch(achievement::SCHEMA)?;
         conn.execute_batch(mail::MAIL_SCHEMA)?;
         conn.execute_batch(admin::ADMIN_SCHEMA)?;
         Ok(Self { conn })

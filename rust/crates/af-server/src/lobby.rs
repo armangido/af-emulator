@@ -154,6 +154,11 @@ impl ZoneService {
             cur_role_gid: if with_role && s.state.current_role_gid != 0 { s.ids.to_wire(s.state.current_role_gid) } else { 0 },
             level: 1,
             last_login_time: TdrDateTime::default(),
+            // TGOnlinePlayerData.EquipedAchiCardID, TGAchievementManager.GetAchiePoint
+            // and GfxMovie_AchievementSystem.UpdateCurrentLiBagData (A005 mapping inferred).
+            card_id: self.store.player_card(s.state.uin)?.unwrap_or(crate::achievements::DEFAULT_CARD),
+            ach_score: self.achievement_score(s.state.uin)?,
+            ach_award_flags: self.store.achievement_award_flags(s.state.uin)?,
             clan_id: self.store.clan_of(s.state.uin)?.map_or(0, |(id, _)| id),
             ..Default::default()
         };
@@ -163,6 +168,9 @@ impl ZoneService {
     /// The profile publish after FF05 (or after A147 for a new character).
     fn profile_frames(&mut self, c: &Client) -> Result<Vec<AppFrame>> {
         let s = c.session.as_ref().expect("session opened before the profile publish");
+        self.social_achievements(c.uin)?;
+        let mut notices = self.spending_achievements(c.uin)?;
+        notices.extend(self.storage_achievement(&s.state)?);
         let mut out = vec![self.player_info_frame(s, false)?];
         let login_frames = self.login_frames(s)?;
         let n_props = login_frames.iter().take_while(|f| f.cmd == af_proto::ids::cmd::NTF_PLAYERPROPS).count();
@@ -173,6 +181,7 @@ impl ZoneService {
         out.extend(self.sns_frames(s.state.uin)?);
         out.extend(self.mail_frames(s.state.uin)?);
         out.push(login::NtfZoneHints(0).frame()?);
+        out.extend(notices);
         self.mail_ready.insert(s.state.uin);
         Ok(out)
     }
@@ -355,6 +364,7 @@ impl ZoneService {
             other if crate::rooms::room_extras::ROOM_EXTRAS_HANDLED.contains(&other) => self.handle_room_extras(c, req),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
+            other if crate::achievements::ACHIEVEMENT_HANDLED.contains(&other) => self.handle_achievement(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             other if crate::chat::CHAT_HANDLED.contains(&other) => self.handle_chat(c, req),
             other if crate::mail::MAIL_HANDLED.contains(&other) => self.handle_mail(c, req),

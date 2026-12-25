@@ -4,6 +4,7 @@
 //! to send back, in order. It is transport-agnostic: the TGame TCP framing/crypto port feeds it
 //! decrypted frames and encrypts what it returns.
 
+pub mod achievements;
 pub mod boot;
 pub mod chat;
 pub mod clans;
@@ -253,6 +254,7 @@ impl ZoneService {
                 PropNotifyCmd::LegacyA00a => frames.push(AppFrame::zone(cmd::NTF_UPDATEPLAYERPROPERTY, NtfPropOperation(wire).to_bytes()?)),
                 PropNotifyCmd::None => {}
             }
+            frames.extend(self.storage_achievement(&s.state)?);
         }
         Ok(frames)
     }
@@ -284,6 +286,7 @@ impl ZoneService {
         ];
         frames.extend(self.update_frames(s, update_reason::RENEW, update_op::MOD, &props, out.cost)?);
         frames.extend(self.moneyflow_frames(s, &out.moneyflow)?);
+        frames.extend(self.spending_achievements(s.state.uin)?);
         Ok(frames)
     }
 
@@ -326,6 +329,7 @@ impl ZoneService {
         let props: Vec<Prop> = s.state.prop(r.gid).cloned().into_iter().collect();
         frames.extend(self.update_frames(s, update_reason::ADDAVAILD, update_op::MOD, &props, out.cost)?);
         frames.extend(self.moneyflow_frames(s, &out.moneyflow)?);
+        frames.extend(self.spending_achievements(s.state.uin)?);
         Ok(frames)
     }
 
@@ -381,6 +385,8 @@ impl ZoneService {
         let mut frames = vec![res.frame()?];
         frames.extend(self.update_frames(s, update_reason::BUY, update_op::ADD, &new_props, out.cost)?);
         frames.extend(self.moneyflow_frames(s, &out.moneyflow)?);
+        frames.extend(self.storage_achievement(&s.state)?);
+        frames.extend(self.spending_achievements(s.state.uin)?);
         Ok(frames)
     }
 

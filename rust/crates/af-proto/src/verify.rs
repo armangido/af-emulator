@@ -32,6 +32,7 @@ const ZONE_SPECS: &[&[Spec]] = &[
     crate::friend::FRIEND_SPECS,
     crate::match_results::MATCH_RESULTS_SPECS,
     MAIL_SPECS,
+    crate::achievement::ACHIEVEMENT_SPECS,
 ];
 
 const ZONE_MACROS: &[&[(&str, i32)]] = &[
@@ -50,6 +51,8 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
     crate::match_results::MATCH_RESULTS_MACROS,
     MAIL_MACROS,
     MAIL_ENUM_MACROS,
+    crate::achievement::ACHIEVEMENT_MACROS,
+    crate::achievement::ACHIEVEMENT_ENUM_MACROS,
 ];
 
 /// Zone protocol (`proto_c2zn.tdr`).

@@ -260,6 +260,8 @@ impl ZoneService {
                         result = sns_err::BEYOND_FRIEND_LIMIT;
                     } else {
                         self.store.add_friends(proposer, me, now)?;
+                        self.social_achievements(proposer)?;
+                        self.social_achievements(me)?;
                     }
                 } else {
                     result = sns_err::ADDFRIEND_REFUSE;
