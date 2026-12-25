@@ -49,14 +49,14 @@ fn nums<T: std::str::FromStr>(s: &str) -> Option<Vec<T>> {
 
 fn prop_to(p: &Prop) -> String {
     format!(
-        "{} {} {} {} {} {} {} {} {} {} {}",
-        p.gid, p.item_id, p.owner_gid, p.location, p.durability, p.durability_max, p.avail_hours, p.validity, p.gain_type, p.obtained_at, p.expires_at
+        "{} {} {} {} {} {} {} {} {} {} {} {}",
+        p.gid, p.item_id, p.owner_gid, p.location, p.durability, p.durability_max, p.avail_hours, p.validity, p.gain_type, p.obtained_at, p.expires_at, p.stack
     )
 }
 
 fn prop_from(s: &str) -> Option<Prop> {
     let f: Vec<&str> = s.split(' ').collect();
-    if f.len() != 11 {
+    if !matches!(f.len(), 11 | 12) {
         return None;
     }
     Some(Prop {
@@ -71,6 +71,7 @@ fn prop_from(s: &str) -> Option<Prop> {
         gain_type: f[8].parse().ok()?,
         obtained_at: f[9].parse().ok()?,
         expires_at: f[10].parse().ok()?,
+        stack: f.get(11).unwrap_or(&"1").parse().ok()?,
     })
 }
 
@@ -234,7 +235,7 @@ mod tests {
 
     #[test]
     fn undo_round_trips() {
-        let p = Prop { gid: 42, item_id: 1001, owner_gid: 7, location: -1, durability: 5, durability_max: 9, avail_hours: -1, validity: -1, gain_type: 1, obtained_at: 100, expires_at: 0 };
+        let p = Prop { stack: 3, gid: 42, item_id: 1001, owner_gid: 7, location: -1, durability: 5, durability_max: 9, avail_hours: -1, validity: -1, gain_type: 1, obtained_at: 100, expires_at: 0 };
         for u in [
             Undo::None,
             Undo::Wallet { before: [1, 2, 3], after: [4, 5, 6] },

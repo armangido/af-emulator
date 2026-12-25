@@ -143,7 +143,10 @@ impl ZoneService {
     /// A005 for this player. Only the preliminary nickname creation reply omits the role.
     pub fn player_info_frame(&self, s: &ZoneSession, with_role: bool) -> Result<AppFrame> {
         let w = s.state.wallet;
+        // GfxMovie_PVEEncouragement.OnConvertThings checks these four balances.
+        let [sv_reward_card, if_reward_card, ld_reward_card, atd_reward_card] = self.store.reward_cards(s.state.uin)?;
         let info = login::PlayerInfo {
+            sv_reward_card, if_reward_card, ld_reward_card, atd_reward_card,
             uin: u64::from(s.state.uin),
             nickname: s.state.nickname.clone().unwrap_or_default(),
             tgame_point: w.ap.min(i32::MAX as u32) as i32,
@@ -158,6 +161,8 @@ impl ZoneService {
             // and GfxMovie_AchievementSystem.UpdateCurrentLiBagData (A005 mapping inferred).
             card_id: self.store.player_card(s.state.uin)?.unwrap_or(crate::achievements::DEFAULT_CARD),
             ach_score: self.achievement_score(s.state.uin)?,
+            // INFERRED: A005 VoteStaus restores GfxMovie_NewModeNotice.OnVote's bit mask.
+            vote_status: self.store.mode_vote_mask(s.state.uin)?,
             ach_award_flags: self.store.achievement_award_flags(s.state.uin)?,
             clan_id: self.store.clan_of(s.state.uin)?.map_or(0, |(id, _)| id),
             ..Default::default()
@@ -376,6 +381,7 @@ impl ZoneService {
             lcmd::REQ_CLMATCHSEASONTIME => Ok(vec![login::ResClMatchSeasonTime::default().frame()?]),
             lcmd::REQ_DAILYNOTICERSC => Ok(vec![login::ResDailyNoticeRsc.frame()?]),
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
+            other if crate::daily::DAILY_HANDLED.contains(&other) => self.handle_daily(c, req),
             other if crate::records::RECORDS_HANDLED.contains(&other) => self.handle_record(c, req),
             other if crate::match_results::MATCH_RESULTS_HANDLED.contains(&other) => self.handle_match_results(c, req),
             other if crate::rooms::room_extras::ROOM_EXTRAS_HANDLED.contains(&other) => self.handle_room_extras(c, req),

@@ -13,6 +13,7 @@ pub mod achievements;
 pub mod boot;
 pub mod chat;
 pub mod clans;
+mod daily;
 pub mod friends;
 pub mod teams;
 pub mod lobby;

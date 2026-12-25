@@ -28,6 +28,8 @@ pub struct Prop {
     /// Total validity in hours counted from `obtained_at`; <= 0 means permanent.
     pub avail_hours: i32,
     pub validity: i32,
+    /// PropInfo.StackNum, read by GfxMovie_LotteryUI.GetAreaBulletFromTools.
+    pub stack: i32,
     pub gain_type: u8,
     pub obtained_at: i64,
     /// Unix time when the prop disappears; 0 = never.
@@ -216,7 +218,7 @@ pub fn to_prop_info(p: &Prop, ids: GidSpace, now: i64, timed: bool) -> PropInfo 
         gid: ids.to_wire(p.gid),
         item_id: p.item_id,
         res_flag: 0,
-        stack_num: 1,
+        stack_num: p.stack,
         obtain_time,
         validity: i32::from(active),
         durability: p.durability,
@@ -254,6 +256,7 @@ mod tests {
             durability_max: 0,
             avail_hours: -1,
             validity: 1,
+            stack: 1,
             gain_type: 1,
             obtained_at: 0,
             expires_at: 0,

@@ -15,6 +15,8 @@ pub mod friend;
 pub mod mail;
 pub mod mission;
 mod records;
+mod daily;
+pub use daily::DailyChange;
 pub use clan::{Clan, ClanMember, ClanRequest};
 pub use friend::Contact;
 
@@ -129,6 +131,7 @@ impl Store {
         conn.execute_batch(admin::ADMIN_SCHEMA)?;
         conn.execute_batch(mission::SCHEMA)?;
         conn.execute_batch(records::SCHEMA)?;
+        conn.execute_batch(daily::SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -150,8 +153,9 @@ impl Store {
             .optional()?
             .unwrap_or_default();
         let mut stmt = self.conn.prepare(
-            "SELECT gid, item_id, owner_gid, location, durability, durability_max, avail_hours, validity, gain_type, obtained_at, expires_at
-             FROM player_inventory WHERE uin = ? ORDER BY rowid",
+            "SELECT gid, item_id, owner_gid, location, durability, durability_max, avail_hours, validity, gain_type, obtained_at, expires_at,
+                    COALESCE(s.quantity, 1)
+             FROM player_inventory p LEFT JOIN rs_prop_stacks s USING(uin,gid) WHERE p.uin = ? ORDER BY p.rowid",
         )?;
         let props = stmt
             .query_map([uin], |r| {
@@ -168,6 +172,7 @@ impl Store {
                     gain_type: r.get::<_, i64>(8)? as u8,
                     obtained_at: r.get(9)?,
                     expires_at: r.get(10)?,
+                    stack: r.get(11)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -229,6 +234,9 @@ impl Store {
                     p.obtained_at,
                     p.expires_at,
                 ])?;
+                if p.stack != 1 {
+                    tx.execute("INSERT INTO rs_prop_stacks(uin,gid,quantity) VALUES(?,?,?)", params![st.uin, p.gid as i64, p.stack])?;
+                }
             }
         }
         Self::save_flow(tx, st.uin, moneyflow, &now)?;

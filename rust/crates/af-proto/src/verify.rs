@@ -1,6 +1,7 @@
 //! Check every message layout and macro against the shipped `proto_c2zn.tdr`.
 
 use crate::chat::{CHAT_MACROS, CHAT_SELECTORS, CHAT_SPECS, CHAT_UNIONS, CHAT_VALUE_MACROS};
+use crate::daily::{DAILY_MACROS, DAILY_SELECTORS, DAILY_SPECS, DAILY_UNIONS, code::DAILY_ENUM_MACROS};
 use crate::ids::MACROS;
 use crate::mail::{MAIL_ENUM_MACROS, MAIL_MACROS, MAIL_SPECS};
 use crate::messages::ALL_SPECS;
@@ -69,12 +70,12 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
 /// Zone protocol (`proto_c2zn.tdr`).
 pub fn verify_against(lib: &Metalib) -> Report {
     let mut rep = verify_sets(lib, ZONE_SPECS, ZONE_MACROS);
-    let chat = verify_sets(lib, &[CHAT_SPECS], &[CHAT_MACROS, CHAT_VALUE_MACROS]);
-    rep.structs_checked += chat.structs_checked;
-    rep.fields_checked += chat.fields_checked;
-    rep.macros_checked += chat.macros_checked;
-    rep.problems.extend(chat.problems);
-    for &(owner, field, selector) in CHAT_SELECTORS {
+    let unions = verify_sets(lib, &[CHAT_SPECS, DAILY_SPECS], &[CHAT_MACROS, CHAT_VALUE_MACROS, DAILY_MACROS, DAILY_ENUM_MACROS]);
+    rep.structs_checked += unions.structs_checked;
+    rep.fields_checked += unions.fields_checked;
+    rep.macros_checked += unions.macros_checked;
+    rep.problems.extend(unions.problems);
+    for &(owner, field, selector) in CHAT_SELECTORS.iter().chain(DAILY_SELECTORS) {
         let actual = lib.struct_meta(owner)
             .and_then(|s| s.fields.iter().find(|f| f.name == field))
             .and_then(|f| f.selector.as_deref());
@@ -118,7 +119,7 @@ fn check_struct(lib: &Metalib, spec: &Spec, rep: &mut Report) {
     if meta.fields.len() != spec.fields.len() {
         rep.problems.push(format!("{}: {} fields in metalib, {} in server", spec.name, meta.fields.len(), spec.fields.len()));
     }
-    let union = CHAT_UNIONS.iter().find_map(|(name, tags)| (*name == spec.name).then_some(*tags));
+    let union = CHAT_UNIONS.iter().chain(DAILY_UNIONS).find_map(|(name, tags)| (*name == spec.name).then_some(*tags));
     let mut offset = 0u32;
     for (i, (want, have)) in spec.fields.iter().zip(&meta.fields).enumerate() {
         rep.fields_checked += 1;

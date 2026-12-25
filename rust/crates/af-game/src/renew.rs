@@ -215,6 +215,7 @@ mod tests {
             durability_max: max,
             avail_hours: hours,
             validity: hours,
+            stack: 1,
             gain_type: 1,
             obtained_at: obtained,
             expires_at: if hours > 0 { obtained + i64::from(hours) * 3600 } else { 0 },
