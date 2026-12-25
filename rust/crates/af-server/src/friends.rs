@@ -82,6 +82,11 @@ impl Pending {
         self.invite.retain(|_, i| i.inviter != uin);
     }
 
+    /// Entering a room uses up the invitations to it (launch branch).
+    pub(crate) fn consume_room_invites(&mut self, uin: u32, room: u64) {
+        self.invite.retain(|_, i| i.invitee != uin || i.room != room);
+    }
+
     pub(crate) fn disconnect(&mut self, uin: u32) {
         self.invite.retain(|_, i| i.inviter != uin && i.invitee != uin);
     }

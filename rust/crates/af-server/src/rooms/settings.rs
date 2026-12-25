@@ -199,44 +199,6 @@ impl ZoneService {
         Ok(vec![ack, notice])
     }
 
-    // GfxMovie_MultiPlayerRoom.UpdatePlayerState, ReadyGame, ReadySpector,
-    // OnTimerStartGame. A110/111 have no payload (0x152b7b4/0x152b864).
-    // INFERRED: keep second-press cancellation and ignore unavailable actions.
-    // A112 OnPlayerReady updates the local and remote seat displays.
-    pub(super) fn ready_in_room(&mut self, uin: u32, cmd: u16) -> Result<Vec<AppFrame>> {
-        let Some(&id) = self.rooms.by_uin.get(&uin) else {
-            return Ok(vec![]);
-        };
-        let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
-        let member = room.member(uin).expect("indexed member");
-        let fight = cmd == cmd::REQ_SETREADYTOMATCH;
-        if room.playing
-            || room.owner == uin
-            || member.state == player::STATE_IN_MATCH
-            || room.is_fighter(member.seat) != fight
-        {
-            return Ok(vec![]);
-        }
-        let want = if fight {
-            player::STATE_READY_TO_MATCH
-        } else {
-            super::STATE_READY_TO_OBSERVE
-        };
-        let ready_state = if member.state == want {
-            player::STATE_UNREADY
-        } else {
-            want
-        };
-        let ntf = NtfSetReady {
-            seat_index: member.seat,
-            ready_state,
-        }
-        .frame()?;
-        room.member_mut(uin).expect("indexed member").state = ready_state;
-        self.rooms.notify(id, Some(uin), &ntf);
-        Ok(vec![ntf])
-    }
-
     // TGame.exe 0x152b59b, RequestChangeCamp, RequestChangeToSpectator
     // (ECAMP_REBEL=0, REGULAR=1, OBSERVER=2), OnPlayerChangeCamp.
     pub(super) fn change_camp(
@@ -610,7 +572,7 @@ mod tests {
         for (cmd, state, seat) in [
             (
                 crate::rooms::REQ_SETREADYTOOBSERVE,
-                crate::rooms::STATE_READY_TO_OBSERVE,
+                player::STATE_READY_TO_OBSERVE,
                 4,
             ),
             (cmd::REQ_SETREADYTOMATCH, player::STATE_READY_TO_MATCH, 1),

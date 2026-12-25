@@ -7,6 +7,8 @@ use crate::{Message, Spec, TdrStruct, arr, f, fixed, nest, s};
 use af_tdr::metalib::ty::*;
 use af_tdr::{Reader, Result, TdrError, Writer};
 
+pub mod launch;
+
 pub mod cmd {
     pub const REQ_MATCHROOMLIST: u16 = 0xA100;
     pub const RES_MATCHROOMLIST: u16 = 0xA102;
@@ -45,6 +47,7 @@ pub mod cmd {
 pub mod player {
     pub const STATE_UNREADY: i32 = 0x8;
     pub const STATE_READY_TO_MATCH: i32 = 0x9;
+    pub const STATE_READY_TO_OBSERVE: i32 = 0xA;
     pub const STATE_IN_MATCH: i32 = 0xC;
     pub const FLAG_ROOM_OWNER: u16 = 0x4;
 }
@@ -57,7 +60,12 @@ pub mod room_err {
     pub const CHANNEL_FULL: u16 = 0x152;
     pub const CHANNEL_NOT_JOIN_CLAN: u16 = 0x156;
     pub const CANNOT_FIND_DSAGENT: u16 = 0x19C;
+    pub const ROOM_FULL: u16 = 0x190;
     pub const ROOM_PWD_ERROR: u16 = 0x191;
+    pub const ROOM_FORBID_HALF_JOIN: u16 = 0x193;
+    pub const GAME_READY_COUNT_NOT_BALANCED: u16 = 0x196;
+    pub const GAME_FORBID_HALF_JOINGAME: u16 = 0x19e;
+    pub const GAME_NO_PLAYER_READY_TO_FIGHT: u16 = 0x19f;
     pub const ROOM_NEED_PWD: u16 = 0x192;
 }
 
@@ -94,6 +102,7 @@ pub const ROOM_MACROS: &[(&str, i32)] = &[
     ("ID_ZN2C_RES_SWITCHLOCALCHANNEL", cmd::RES_SWITCHLOCALCHANNEL as i32),
     ("EPlayerState_Unready", player::STATE_UNREADY),
     ("EPlayerState_ReadyToMatch", player::STATE_READY_TO_MATCH),
+    ("EPlayerState_ReadyToObserve", player::STATE_READY_TO_OBSERVE),
     ("EPlayerState_InMatch", player::STATE_IN_MATCH),
     ("EPlayerFlag_RoomOwner", player::FLAG_ROOM_OWNER as i32),
     ("ZONE_FAIL_BADROOMID", room_err::BADROOMID as i32),
@@ -102,7 +111,12 @@ pub const ROOM_MACROS: &[(&str, i32)] = &[
     ("ZONE_FAIL_CHANNEL_FULL", room_err::CHANNEL_FULL as i32),
     ("ZONE_FAIL_CHANNEL_NOT_JOIN_CLAN", room_err::CHANNEL_NOT_JOIN_CLAN as i32),
     ("ZONE_GAME_CANNOT_FIND_DSAGENT", room_err::CANNOT_FIND_DSAGENT as i32),
+    ("ZONE_ROOM_ROOMFULL", room_err::ROOM_FULL as i32),
     ("ZONE_ROOM_PWD_ERROR", room_err::ROOM_PWD_ERROR as i32),
+    ("ZONE_ROOM_FORBID_HALF_JOIN", room_err::ROOM_FORBID_HALF_JOIN as i32),
+    ("ZONE_GAME_READY_COUNT_NOT_BALANCED", room_err::GAME_READY_COUNT_NOT_BALANCED as i32),
+    ("ZONE_GAME_FORBID_HALF_JOINGAME", room_err::GAME_FORBID_HALF_JOINGAME as i32),
+    ("ZONE_GAME_NO_PLAYER_READY_TO_FIGHT", room_err::GAME_NO_PLAYER_READY_TO_FIGHT as i32),
     ("ZONE_ROOM_NEED_PWD", room_err::ROOM_NEED_PWD as i32),
 ];
 

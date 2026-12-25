@@ -210,8 +210,21 @@ room ordering. Search has no remote-zone ranking or progression checks.
 
 ### Starting a match
 
-When the owner presses Start, every member gets `ZN2C_NtfStartMatch` with the address in
-`[dedicated_server]`:
+A successful A113 sends the owner A114 and the room A11A. The owner and
+ready players receive DS credentials. Unready members see the start with empty
+DSInfo and need A115 to travel. This credential policy follows the travel
+branch in `TGOnlineMultiGameRoom.TGOnlineDelegateHandler_NotifyStartMatch`.
+A110 readies fighters and A111 readies observers. A watching host needs a
+ready fighter. PvE requires all non-host fighters to be ready.
+
+A115 must match the seat (0 fighter, 1 observer). Admission checks the room
+password at entry. The zone infers a one-use waiver for a matching invitation.
+A new arrival needs both the host option (0x8) and the game permission
+(0x4000). PvE permits a free observer seat when only the game permission
+is missing. Observation needs 0x20 and capacity. The zone reads stored
+permissions and has no DS progress feed. Retrying an active seat keeps its role.
+
+The following configuration selects the dedicated endpoint.
 
 ```toml
 [dedicated_server]
@@ -222,18 +235,41 @@ secret = "..."           # join tickets; the same text as in the Linux server's 
 lobby_port = 7791        # the dedicated server's TCP port for the tickets
 ```
 
-The client encrypts its UDP link with whatever key the lobby sends (TGame.exe socket constructor). With a
-`secret`, `crates/af-server/src/tickets.rs` gives every player an own random key and registers it with the
-player's name, camp, experience and items on the Linux server first; the protocol is described in that file. Start and
-late join fail when the server does not confirm. A player who joins the same match again keeps the key. The clan name is not sent yet.
-Without a secret everybody gets `key` or `key_file` (all zeros by default), which fits the Windows dedicated-server path of the
-Python server and a Linux server with open login. A new match also sends the
-room's mode, map, flags and player limit. The Linux server's lobby manager (`tools/afph/afph_lobbies.py`) starts an own match for
-each room with them and answers with its UDP port, which goes to the clients. A single server ignores them and plays its own map.
+With a `secret`, the zone registers each travelling player's key, name, camp,
+experience and items before sending the endpoint. Failed registration blocks
+travel. A retry keeps the key. Clan name is omitted. Without tickets or DSM,
+the zone only supplies a static endpoint and shared key.
 
-Inferred, not read from the game: A10B is followed by A105 for the creator (Python live result),
-camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
-`EPlayerState_*` value.
+#### Linux helper room line
+
+The ticket protocol in `crates/af-server/src/tickets.rs` keeps its four original
+decimal fields first. Read by name, ignore unknown fields and retain the old
+defaults for missing extensions. Only a new match includes the room line.
+
+```text
+room mode=4098 map=75 flags=20488 max=8 submode=0 ruletype=1 rulevalue=8 respawn=3 timelimit=8 rounds=0 kills=0 options=6
+```
+
+This extension is an inferred helper convention. Apply the stored mode, map,
+submode and flags with `TGGame.GameSpecificSettings` before play. Keep
+`max` as fighter capacity. `ruletype` and `rulevalue` preserve the selection.
+Pass the projected values below to the game and let its mode script set
+GoalScore and the replicated clock. DSM accepts only these four values.
+
+| Field | PH meaning |
+| --- | --- |
+| `respawn` | RespawnTime in seconds, independent of the limit |
+| `timelimit` | TimeLimit in minutes for type 1, default 10 for zero |
+| `rounds` | TargetRounds for type 2, default 9 for zero |
+| `kills` | TargetKills for type 3, positive only |
+
+Unused limits are zero. Type 0 with value 0 selects no limit. The `options`
+byte packs, from bit 0 to bit 7, friendly damage, throw weapon, flash/smoke
+allowed, headshot, disable armor, dynamic balance, auto balance and replace
+round count. Bit 2 inverts flag 0x800. See PH TGame.exe 0x1504fb0 and
+0x15051a9. The helper must implement these extensions to apply them. The
+native full room-update transport remains unverified. A114, A11A and A116
+have no match settings fields.
 
 ### Dedicated server manager (synthetic tests only)
 

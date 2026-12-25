@@ -263,7 +263,7 @@ fn active_match_cannot_be_kicked() {
     let mut z = service();
     z.cfg=af_config::ServerToml::parse("[game]\nverify_protocol='off'\n[dedicated_server]\nenabled=true\nhost='127.0.0.1'\nport=7790\nkey='000102030405060708090a0b0c0d0e0f'").unwrap();
     let (mut a, _, _) = room_pair(&mut z);
-    raw(&mut z, &mut a, AppFrame::zone(room::cmd::REQ_STARTMATCH, vec![]));
+    raw(&mut z, &mut a, AppFrame::zone(room::cmd::REQ_STARTMATCH, vec![0]));
     let out = send(&mut z, &mut a, &C2ZN_ReqKickPlayerOutofRoom { player_uin: B.into() });
     assert_eq!(one::<ZN2C_ResKickPlayerOutofRoom>(&out).result, ZONE_ROOM_FORBID_KICKOUT_INMATCH);
     assert!(z.rooms.room_of(B).is_some());

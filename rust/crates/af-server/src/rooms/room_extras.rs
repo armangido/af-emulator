@@ -579,7 +579,8 @@ mod tests {
         let mut a = player(&mut z, 10001, "Ana");
         let mut b = player(&mut z, 10002, "Ben");
         let mut c = player(&mut z, 10003, "Cy");
-        let req = ReqCreateMatchRoom { fighter_capacity: 2, observer_capacity: 1, ..Default::default() };
+        let initial = MatchSettings { flags: flag::SPECULATABLE, ..Default::default() };
+        let req = ReqCreateMatchRoom { fighter_capacity: 2, observer_capacity: 1, settings: initial.clone(), ..Default::default() };
         send(&mut z, &mut a, cmd::REQ_CREATEMATCHROOM, &req);
         let id = z.rooms.room_of(10001).unwrap().id;
         enter(&mut z, &mut b, id, "");
@@ -609,7 +610,7 @@ mod tests {
         let change = ReqSetMatchSettings(settings.clone());
         let denied = send(&mut z, &mut b, cmd::REQ_SETMATCHSETTINGS, &change);
         let res = reply::<ZN2C_ResSetMatchSettings>(&denied);
-        assert_eq!((res.result, res.match_settings), (err::ZONE_FAIL, MatchSettings::default()));
+        assert_eq!((res.result, res.match_settings), (err::ZONE_FAIL, initial));
         let out = send(&mut z, &mut a, cmd::REQ_SETMATCHSETTINGS, &change);
         assert_eq!(cmds(&out), [0xa330, 0xa11f]);
         assert_eq!(reply::<ZN2C_ResSetMatchSettings>(&out).result, err::ZONE_SUCC);

@@ -613,6 +613,7 @@ mod tests {
             .unwrap();
         let id = z.rooms.room_of(A).unwrap().id;
         z.join_room(B, "Ben".into(), id, None).unwrap();
+        z.handle_client(&mut b, &ClientFrame { seq: 1, frame: AppFrame::zone(room::cmd::REQ_SETREADYTOMATCH, vec![0]) }).unwrap();
         assert!(send(&mut z, &mut a, show.clone()).is_empty());
         z.handle_client(
             &mut a,
