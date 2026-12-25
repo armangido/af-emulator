@@ -112,6 +112,10 @@ fn preference_and_key_arrays_survive_reopen_and_match_login_crcs() {
         err::ZONE_SUCC
     );
     assert_eq!(one::<ZN2C_ResSetPlayerSystem>(&send(&mut z, &mut a, &sys)).result, err::ZONE_SUCC);
+    let plus = C2ZN_ReqSetPlayerMatchSettings { setting_flags: 1 };
+    let echoed = send(&mut z, &mut a, &plus);
+    assert_eq!(echoed.len(), 1);
+    assert_eq!(one::<ZN2C_ResSetPlayerMatchSettings>(&echoed).setting_flags, 1);
     let mut bad = pref.frame().unwrap();
     bad.body[5] = 51;
     assert!(z.handle_client(&mut a, &ClientFrame { seq: 2, frame: bad }).is_err());
@@ -119,8 +123,10 @@ fn preference_and_key_arrays_survive_reopen_and_match_login_crcs() {
     let mut z = service();
     z.store = af_store::Store::open(&path).unwrap();
     let mut a = Client::new(A);
+    assert_eq!(z.store.setting(A).unwrap(), Some(plus));
     for (p, s) in [(0, 13), (12, 0)] {
         let frames = login(&mut z, &mut a, p, s);
+        assert!(!frames.iter().any(|f| f.cmd == ZN2C_ResSetPlayerMatchSettings::CMD));
         let settings: ZN2C_NtfPlayerSettings = one(&frames);
         assert_eq!(settings.preference, pref.preference);
         assert_eq!(settings.system, sys.system);

@@ -11,6 +11,7 @@
 //! * `ZN2C_NtfSetReady.ReadyState` carries the `EPlayerState_*` value.
 
 pub(crate) mod room_extras;
+mod player_filters;
 mod allocation;
 #[cfg(test)]
 mod dsm_tests;
@@ -512,26 +513,7 @@ impl ZoneService {
                 eprintln!("[af-server] A12E uin={uin} sub_channel={} => {result:#06x} (now in {now})", r.0);
                 Ok(vec![ResSwitchLocalChannel { result, sub_channel_id: if result == err::ZONE_SUCC { r.0 } else { now } }.frame()?])
             }
-            cmd::REQ_MATCHROOMLIST => {
-                let r: ReqMatchRoomList = decode(body)?;
-                let channel = self.player_channel(uin);
-                let start = usize::try_from(r.start_index).unwrap_or(0);
-                let count = usize::try_from(r.room_count).unwrap_or(32).clamp(1, 32);
-                let rooms: Vec<BasicMatchRoomInfo> = self
-                    .rooms
-                    .rooms
-                    .values()
-                    .filter(|room| room.sub_channel == channel)
-                    .filter(|room| r.filter.mode_id <= 0 || room.settings.mode_id == r.filter.mode_id)
-                    .filter(|room| r.filter.map_id <= 0 || room.settings.map_id == r.filter.map_id)
-                    .skip(start)
-                    .take(count)
-                    .map(|room| room.basic())
-                    .collect();
-                // GfxMovie_ChanelRoomList.ReqRoomListByTimer polls every 4s. Even
-                // an empty snapshot must clear (0x152217d) and redraw (0x15226a9).
-                Ok(vec![ResMatchRoomList { result: err::ZONE_SUCC, flags: ROOM_LIST_FIRST | ROOM_LIST_LAST, rooms }.frame()?])
-            }
+            cmd::REQ_MATCHROOMLIST => self.room_page(uin, decode(body)?),
             cmd::REQ_CREATEMATCHROOM => {
                 let r: ReqCreateMatchRoom = decode(body)?;
                 let mut out = self.leave_first(uin)?;
@@ -549,31 +531,7 @@ impl ZoneService {
                 let r: ReqEnterMatchRoomById = decode(body)?;
                 self.enter(uin, nickname, r.room_id, Some(&r.password))
             }
-            cmd::REQ_ENTERMATCHROOMQUICKLY => {
-                // Mode filter only; the request's map list is ignored.
-                let mut rd = af_tdr::Reader::new(body);
-                let name = rd.string(64).unwrap_or_default();
-                let settings = MatchSettings::decode(&mut rd).unwrap_or_default();
-                let fighters = rd.u8().unwrap_or(8);
-                let observers = rd.u8().unwrap_or(0);
-                let channel = self.player_channel(uin);
-                let found = self
-                    .rooms
-                    .rooms
-                    .values()
-                    .find(|room| room.sub_channel == channel && room.password.is_empty() && room.settings.mode_id == settings.mode_id && room.free_seat().is_some() && room.member(uin).is_none())
-                    .map(|room| room.id);
-                match found {
-                    Some(id) => self.enter(uin, nickname, id, None),
-                    None => {
-                        let mut out = self.leave_first(uin)?;
-                        let req = ReqCreateMatchRoom { name, settings, fighter_capacity: fighters, observer_capacity: observers, password: String::new(), game_server: GameServerInfo::default() };
-                        let info = self.rooms.create(uin, nickname, channel, req).info();
-                        out.push(ResEnterMatchRoom { result: err::ZONE_SUCC, room: info }.frame()?);
-                        Ok(out)
-                    }
-                }
-            }
+            cmd::REQ_ENTERMATCHROOMQUICKLY => self.enter_quickly(uin, nickname, decode(body)?),
             cmd::REQ_LEAVEMATCHROOM => {
                 let r: ReqLeaveMatchRoom = decode(body)?;
                 let left = self.rooms.leave(uin, r.0)?;

@@ -167,8 +167,11 @@ names. A358 expands numbered ranges, so use labels like `Channel 1` and
 number from the position within the main channel. The client reserves `%` for
 the number position. The detailed directory replaces literal percent signs with spaces.
 
-A100 polls every four seconds. Each A102 clears and redraws the current
-sub-channel, including when the last room closes. The server derives lock,
+A100 polls every four seconds. The zone filters the current sub-channel by
+mode, map, spectator option and minimum player count (fighters inferred),
+then applies the requested offset and count. A102 sends up to 32 rows per
+packet. The first clears the list and the last triggers a redraw, including
+when the last room closes. The client sorts these rows. The server derives lock,
 in-match and full flags from live rooms and preserves the host's spectator
 option. The PH room-info-by-ID native returns without sending a request.
 
@@ -183,8 +186,15 @@ and change mode or map (A11E/A330/A11F). A601/A602 switches the caller between
 fighter and observer seats. A10F tells everyone where the player moved. PH uses
 two banks of 16 seats, with fighters first in each bank.
 
-A390/A391 returns up to 15 matches across all local channels. A392/A393 recommends
-a room with an open fighter seat. Both identify the room's main and sub-channel.
+A104 uses the supplied map list and channel scope. Both quick paths check
+mode, submode, option bits, passwords, fighter seats and join flags. Map
+membership, first eligible room and A104 creation on a miss are inferred.
+The empty QuickEnter template has no derived defaults and returns a failure.
+
+A390/A391 returns up to 15 matches across all local channels. It distinguishes
+Hero from Advanced Hero and filters state, rules, options and vacant seats.
+A392/A393 recommends a room with an open fighter seat. Both replies identify
+the room's main and sub-channel.
 A direct A103 rechecks channel capacity and clan membership before moving the player.
 On a quick-game miss the client can start room creation. The zone infers
 reply order, generic refusal codes, first-free seat choice, flag matching and
@@ -437,8 +447,10 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 
 The zone saves preferences and system bindings (A135, A141) and returns A134
 at profile publication. Comparing both login CRCs and replaying the A366 expiry
-list are inferred. FF04 and match flags (A1FD) are saved separately. Skill
-selection (A13B) has no confirmed PH consumer and is only decoded.
+list are inferred. A134 includes the saved A135 mode and map preferences.
+FF04 and A1FD are saved separately. A1FE echoes the player's A1FD flags.
+PH reads bit 0 for recording. No login replay or search use of A1FD was
+found. Skill selection (A13B) has no confirmed PH consumer and is only decoded.
 F203 controls personal record visibility. Team privacy is stored
 pending a verified team record path.
 

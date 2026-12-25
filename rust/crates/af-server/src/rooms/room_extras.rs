@@ -128,17 +128,8 @@ impl ZoneService {
                 // OnReponseAllChannelQuickGame switches channel or sends A103 itself.
                 // TGame.exe 0x14c8c10 takes the create-room path on any non-success.
                 let r: C2ZN_ReqSelectedRoomQuickly = decode(body)?;
-                let mut candidate = None;
-                if self.rooms.room_of(uin).is_none() {
-                    let mains = self.cfg.main_channels();
-                    for room in self.rooms.rooms.values().filter(|room| room.quick_candidate(&r)) {
-                        let Some(main) = main_for_sub(&mains, room.sub_channel) else { continue };
-                        if self.channel_admission(uin, main, room.sub_channel)? == err::ZONE_SUCC {
-                            candidate = Some(self.selected(room, main.id));
-                            break;
-                        }
-                    }
-                }
+                let candidate = self.quick_room(uin, |room| room.quick_candidate(&r))?
+                    .map(|(room, main)| self.selected(room, main));
                 Ok(vec![
                     ZN2C_ResSelectedRoomQuickly {
                         result: if candidate.is_some() { err::ZONE_SUCC } else { result::NO_SELECTED_ROOM_FOUND },
@@ -210,7 +201,7 @@ impl Room {
         MatchSettings { flags: self.list_flags(), ..self.settings.clone() }
     }
 
-    fn list_flags(&self) -> u32 {
+    pub(super) fn list_flags(&self) -> u32 {
         // BasicMatchRoomInfo has no separate flag field. A102 (0x152230e)
         // and A391 (0x15206b2) read MatchSettings.Flags at Name+0x8a.
         // GfxMovie_CreateRoom.CreateRoom sets RF_SPECULATABLE independently
@@ -229,64 +220,12 @@ impl Room {
         }
         flags
     }
-
-    fn matches_rule(&self, r: &SelectRule) -> bool {
-        // GfxMovie_FindRoomList.OnRepFindRoomList builds the rule. TGame.exe
-        // 0x1515730 normalizes unrestricted map, rule and value to zero.
-        let s = &self.settings;
-        let state = flag::INMATCH | flag::NEARLYGAMEOVER;
-        let flags = self.list_flags();
-        let options = r.flags & !state;
-        (r.mode_id == 0 || r.mode_id == s.mode_id)
-            && (r.sub_mode_id == 0 || r.sub_mode_id == s.sub_mode_id)
-            && (r.map_id == 0 || r.map_id == s.map_id)
-            && (r.type_ == 0 || (r.type_ == s.kind && (r.value == 0 || r.value == s.value)))
-            && (r.is_ignore_game_state != 0 || flags & state == r.flags & state)
-            && flags & options == options
-            && matches_vacancy(r.empty_seat_type, self.fighter_capacity - self.fighters())
-    }
-
-    fn quick_candidate(&self, r: &C2ZN_ReqSelectedRoomQuickly) -> bool {
-        // TGOnlineChannelController.bCanEnterRoom, GfxMovie_ChanelRoomList.EnterRoomByIndex.
-        // A103 has no password on this path. Require a free fighter seat.
-        // TGOnlineClient.OnlineRequest_AllChannelQuickGame supplies ModeId, MapId,
-        // SubModeId and bInoreMap. 0x14d10af also includes default option bits.
-        // Native 0x14d0db5 selects advanced hero via Flags even when SubModeId is shared.
-        let flags = self.list_flags();
-        r.mode_id == self.settings.mode_id
-            && (r.sub_mode_id == 0 || r.sub_mode_id == self.settings.sub_mode_id)
-            && (r.is_ignore_map != 0 || r.map_id == self.settings.map_id)
-            && flags & (flag::LOCKED | flag::FULL | flag::NEARLYGAMEOVER) == 0
-            && flags & flag::HALF_JOINGAME != 0
-            && (flags & flag::INMATCH == 0 || flags & flag::HALFWAYJOIN != 0)
-            && (flags ^ r.flags) & flag::ADVANCEDHERO_ENABLED == 0
-            && flags & r.flags == r.flags
-            && self.free_fighter().is_some()
-    }
-}
-
-// TGOnlineChannelController.GetIdlePlayerCountData labels the ranges. Native
-// 0x151581b remaps UI indices 4..6 and 7..9 to the TDR E_* values below.
-fn matches_vacancy(kind: i16, free: u8) -> bool {
-    use vacancy::*;
-    match kind {
-        IGNORE_SEATNUM => true,
-        MORETHAN_TEN_SEATNUM => free > 10,
-        FIVE_TO_TEN_SEATNUM => (5..=10).contains(&free),
-        LESSTHAN_FIVE_SEATNUM => free < 5,
-        ONE_EMPTY_SEAT => free == 1,
-        TWO_EMPTY_SEAT => free == 2,
-        THREE_EMPTY_SEAT => free == 3,
-        ONE_OR_TWO_EMPTY_SEAT => (1..=2).contains(&free),
-        THREE_OR_FOUR_EMPTY_SEAT => (3..=4).contains(&free),
-        ABOVE_FIVE_EMPTY_SEAT => free >= 5,
-        _ => false,
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rooms::player_filters::matches_vacancy;
     use crate::rooms::tests::{cmds, create, player, send, svc};
     use af_proto::room::*;
 

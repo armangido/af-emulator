@@ -160,8 +160,10 @@ impl ZoneService {
                 return Ok(vec![]);
             }
             // TGOnlineMultiGameRoom.OnlineRequest_PlusGameSettings 0x13aed64
-            // -> 0x152bff9 copies one DWORD. OnTGOnlineDelegate_ResPlusGameSettings.
-            // INFERRED: save and echo in A1FE only. No login consumer found.
+            // -> 0x152bff9 reads +0x210. A1FE 0x15355fa writes the same DWORD.
+            // OnNtfStartOnlineMatch reads GameSettingsPlus bit 0 for recording.
+            // INFERRED: retain per UIN and echo. NOT DERIVED: unsolicited replay.
+            // A134 carries A135 PlayerPreference, not these or room option bits.
             C2ZN_ReqSetPlayerMatchSettings::CMD => {
                 let r = decode::<C2ZN_ReqSetPlayerMatchSettings>(body)?;
                 self.store.save_setting(me, &r)?;
