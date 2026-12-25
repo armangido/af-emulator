@@ -36,6 +36,7 @@ pub const GROUP_HANDLED: &[u16] = &[
     C2ZN_ReqQuitClanGroup::CMD,
     C2ZN_ReqClanGroupList::CMD,
     C2ZN_ReqClanGroupMatchRecord::CMD,
+    C2ZN_ReqClanMatchDetailRecord::CMD,
     C2ZN_ReqClanGroupRank::CMD,
     C2ZN_ReqClanQtId::CMD,
     C2ZN_ReqModClanQtId::CMD,

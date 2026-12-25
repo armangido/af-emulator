@@ -1822,6 +1822,270 @@ impl TdrStruct for ZN2C_ResClanGroupMatchRecord {
 
 impl Message for ZN2C_ResClanGroupMatchRecord { const CMD: u16 = 0xb06f; const CMD_MACRO: &'static str = "ID_ZN2C_RES_CLANGROUPMATCHRECORD"; }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct C2ZN_ReqClanMatchDetailRecord {
+    pub dest_uin: u64,
+}
+
+impl TdrStruct for C2ZN_ReqClanMatchDetailRecord {
+    const SPEC: Spec = Spec { name: "C2ZN_ReqClanMatchDetailRecord", native_size: 8, fields: &[
+        FieldSpec { name: "DestUin", type_id: U64, element_size: 8, capacity: 1, string_capacity: 0, refer: None, nested: None },
+    ] };
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.u64(self.dest_uin);
+        Ok(())
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let dest_uin = r.u64()?;
+        Ok(Self { dest_uin })
+    }
+}
+
+impl Message for C2ZN_ReqClanMatchDetailRecord { const CMD: u16 = 0xb070; const CMD_MACRO: &'static str = "ID_C2ZN_REQ_CLANMATCHDETAILRECORD"; }
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClanGroupMatchMember {
+    pub player_uin: u64,
+    pub clan_id: u64,
+    pub group_id: u8,
+    pub times_match: i32,
+    pub times_season_match: i32,
+    pub times_match_cur_week: i32,
+    pub times_kill: u32,
+    pub times_be_killed: u32,
+    pub times_head_shot: u32,
+    pub am_times_kill: u32,
+    pub am_times_be_killed: u32,
+    pub am_times_head_shot: u32,
+    pub bm_times_kill: u32,
+    pub bm_times_be_killed: u32,
+    pub bm_times_head_shot: u32,
+    pub tdm_times_kill: u32,
+    pub tdm_times_be_killed: u32,
+    pub tdm_times_head_shot: u32,
+    pub cp_times_kill: u32,
+    pub cp_times_be_killed: u32,
+    pub cp_times_head_shot: u32,
+}
+
+impl TdrStruct for ClanGroupMatchMember {
+    const SPEC: Spec = Spec { name: "ClanGroupMatchMember", native_size: 89, fields: &[
+        FieldSpec { name: "PlayerUin", type_id: U64, element_size: 8, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "ClanId", type_id: U64, element_size: 8, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "GroupId", type_id: U8, element_size: 1, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesMatch", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesSeasonMatch", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesMatchCurWeek", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesKill", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesBeKilled", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesHeadShot", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "AMTimesKill", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "AMTimesBeKilled", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "AMTimesHeadShot", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "BMTimesKill", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "BMTimesBeKilled", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "BMTimesHeadShot", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TDMTimesKill", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TDMTimesBeKilled", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TDMTimesHeadShot", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "CPTimesKill", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "CPTimesBeKilled", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "CPTimesHeadShot", type_id: U32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+    ] };
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.u64(self.player_uin);
+        w.u64(self.clan_id);
+        w.u8(self.group_id);
+        w.i32(self.times_match);
+        w.i32(self.times_season_match);
+        w.i32(self.times_match_cur_week);
+        w.u32(self.times_kill);
+        w.u32(self.times_be_killed);
+        w.u32(self.times_head_shot);
+        w.u32(self.am_times_kill);
+        w.u32(self.am_times_be_killed);
+        w.u32(self.am_times_head_shot);
+        w.u32(self.bm_times_kill);
+        w.u32(self.bm_times_be_killed);
+        w.u32(self.bm_times_head_shot);
+        w.u32(self.tdm_times_kill);
+        w.u32(self.tdm_times_be_killed);
+        w.u32(self.tdm_times_head_shot);
+        w.u32(self.cp_times_kill);
+        w.u32(self.cp_times_be_killed);
+        w.u32(self.cp_times_head_shot);
+        Ok(())
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let player_uin = r.u64()?;
+        let clan_id = r.u64()?;
+        let group_id = r.u8()?;
+        let times_match = r.i32()?;
+        let times_season_match = r.i32()?;
+        let times_match_cur_week = r.i32()?;
+        let times_kill = r.u32()?;
+        let times_be_killed = r.u32()?;
+        let times_head_shot = r.u32()?;
+        let am_times_kill = r.u32()?;
+        let am_times_be_killed = r.u32()?;
+        let am_times_head_shot = r.u32()?;
+        let bm_times_kill = r.u32()?;
+        let bm_times_be_killed = r.u32()?;
+        let bm_times_head_shot = r.u32()?;
+        let tdm_times_kill = r.u32()?;
+        let tdm_times_be_killed = r.u32()?;
+        let tdm_times_head_shot = r.u32()?;
+        let cp_times_kill = r.u32()?;
+        let cp_times_be_killed = r.u32()?;
+        let cp_times_head_shot = r.u32()?;
+        Ok(Self { player_uin, clan_id, group_id, times_match, times_season_match, times_match_cur_week, times_kill, times_be_killed, times_head_shot, am_times_kill, am_times_be_killed, am_times_head_shot, bm_times_kill, bm_times_be_killed, bm_times_head_shot, tdm_times_kill, tdm_times_be_killed, tdm_times_head_shot, cp_times_kill, cp_times_be_killed, cp_times_head_shot })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClanGroupMatchDetailRecord {
+    pub clan_id: u64,
+    pub group_id: u8,
+    pub is_available: u8,
+    pub flag: u8,
+    pub level: u8,
+    pub score: i32,
+    pub rank: i32,
+    pub times_total_match: i32,
+    pub times_season_match: u16,
+    pub times_week_match: u16,
+    pub times_win: i32,
+    pub times_lose: i32,
+    pub times_draw: i32,
+    pub tdm_times_win: i32,
+    pub tdm_times_lose: i32,
+    pub tdm_times_draw: i32,
+    pub bm_times_win: i32,
+    pub bm_times_lose: i32,
+    pub bm_times_draw: i32,
+    pub am_times_win: i32,
+    pub am_times_lose: i32,
+    pub am_times_draw: i32,
+    pub cp_times_win: i32,
+    pub cp_times_lose: i32,
+    pub cp_times_draw: i32,
+    pub member_info: ClanGroupMatchMember,
+}
+
+impl TdrStruct for ClanGroupMatchDetailRecord {
+    const SPEC: Spec = Spec { name: "ClanGroupMatchDetailRecord", native_size: 177, fields: &[
+        FieldSpec { name: "ClanId", type_id: U64, element_size: 8, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "GroupId", type_id: U8, element_size: 1, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "IsAvailable", type_id: U8, element_size: 1, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "Flag", type_id: U8, element_size: 1, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "Level", type_id: U8, element_size: 1, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "Score", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "Rank", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesTotalMatch", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesSeasonMatch", type_id: U16, element_size: 2, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesWeekMatch", type_id: U16, element_size: 2, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesWin", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesLose", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TimesDraw", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TDMTimesWin", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TDMTimesLose", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "TDMTimesDraw", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "BMTimesWin", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "BMTimesLose", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "BMTimesDraw", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "AMTimesWin", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "AMTimesLose", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "AMTimesDraw", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "CPTimesWin", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "CPTimesLose", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "CPTimesDraw", type_id: I32, element_size: 4, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "MemberInfo", type_id: STRUCT, element_size: 89, capacity: 1, string_capacity: 0, refer: None, nested: Some("ClanGroupMatchMember") },
+    ] };
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.u64(self.clan_id);
+        w.u8(self.group_id);
+        w.u8(self.is_available);
+        w.u8(self.flag);
+        w.u8(self.level);
+        w.i32(self.score);
+        w.i32(self.rank);
+        w.i32(self.times_total_match);
+        w.u16(self.times_season_match);
+        w.u16(self.times_week_match);
+        w.i32(self.times_win);
+        w.i32(self.times_lose);
+        w.i32(self.times_draw);
+        w.i32(self.tdm_times_win);
+        w.i32(self.tdm_times_lose);
+        w.i32(self.tdm_times_draw);
+        w.i32(self.bm_times_win);
+        w.i32(self.bm_times_lose);
+        w.i32(self.bm_times_draw);
+        w.i32(self.am_times_win);
+        w.i32(self.am_times_lose);
+        w.i32(self.am_times_draw);
+        w.i32(self.cp_times_win);
+        w.i32(self.cp_times_lose);
+        w.i32(self.cp_times_draw);
+        self.member_info.encode(w)?;
+        Ok(())
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let clan_id = r.u64()?;
+        let group_id = r.u8()?;
+        let is_available = r.u8()?;
+        let flag = r.u8()?;
+        let level = r.u8()?;
+        let score = r.i32()?;
+        let rank = r.i32()?;
+        let times_total_match = r.i32()?;
+        let times_season_match = r.u16()?;
+        let times_week_match = r.u16()?;
+        let times_win = r.i32()?;
+        let times_lose = r.i32()?;
+        let times_draw = r.i32()?;
+        let tdm_times_win = r.i32()?;
+        let tdm_times_lose = r.i32()?;
+        let tdm_times_draw = r.i32()?;
+        let bm_times_win = r.i32()?;
+        let bm_times_lose = r.i32()?;
+        let bm_times_draw = r.i32()?;
+        let am_times_win = r.i32()?;
+        let am_times_lose = r.i32()?;
+        let am_times_draw = r.i32()?;
+        let cp_times_win = r.i32()?;
+        let cp_times_lose = r.i32()?;
+        let cp_times_draw = r.i32()?;
+        let member_info = ClanGroupMatchMember::decode(r)?;
+        Ok(Self { clan_id, group_id, is_available, flag, level, score, rank, times_total_match, times_season_match, times_week_match, times_win, times_lose, times_draw, tdm_times_win, tdm_times_lose, tdm_times_draw, bm_times_win, bm_times_lose, bm_times_draw, am_times_win, am_times_lose, am_times_draw, cp_times_win, cp_times_lose, cp_times_draw, member_info })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZN2C_ResClanMatchDetailRecord {
+    pub dest_uin: u64,
+    pub detail_record: ClanGroupMatchDetailRecord,
+}
+
+impl TdrStruct for ZN2C_ResClanMatchDetailRecord {
+    const SPEC: Spec = Spec { name: "ZN2C_ResClanMatchDetailRecord", native_size: 185, fields: &[
+        FieldSpec { name: "DestUin", type_id: U64, element_size: 8, capacity: 1, string_capacity: 0, refer: None, nested: None },
+        FieldSpec { name: "DetailRecord", type_id: STRUCT, element_size: 177, capacity: 1, string_capacity: 0, refer: None, nested: Some("ClanGroupMatchDetailRecord") },
+    ] };
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.u64(self.dest_uin);
+        self.detail_record.encode(w)?;
+        Ok(())
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let dest_uin = r.u64()?;
+        let detail_record = ClanGroupMatchDetailRecord::decode(r)?;
+        Ok(Self { dest_uin, detail_record })
+    }
+}
+
+impl Message for ZN2C_ResClanMatchDetailRecord { const CMD: u16 = 0xb071; const CMD_MACRO: &'static str = "ID_ZN2C_RES_CLANMATCHDETAILRECORD"; }
+
 pub const GROUPS_SPECS: &[Spec] = &[
     ZN2C_ReqTransferAdmin::SPEC,
     C2ZN_ResTransferAdmin::SPEC,
@@ -1883,6 +2147,10 @@ pub const GROUPS_SPECS: &[Spec] = &[
     C2ZN_ReqClanGroupMatchRecord::SPEC,
     ClanGroupMatchRecord::SPEC,
     ZN2C_ResClanGroupMatchRecord::SPEC,
+    C2ZN_ReqClanMatchDetailRecord::SPEC,
+    ClanGroupMatchMember::SPEC,
+    ClanGroupMatchDetailRecord::SPEC,
+    ZN2C_ResClanMatchDetailRecord::SPEC,
 ];
 
 pub const GROUPS_MACROS: &[(&str, i32)] = &[
@@ -1940,4 +2208,6 @@ pub const GROUPS_MACROS: &[(&str, i32)] = &[
     ("ID_ZN2C_RES_SETSOTREROOMAUTH", 0xb0ac),
     ("ID_C2ZN_REQ_CLANGROUPMATCHRECORD", 0xb06e),
     ("ID_ZN2C_RES_CLANGROUPMATCHRECORD", 0xb06f),
+    ("ID_C2ZN_REQ_CLANMATCHDETAILRECORD", 0xb070),
+    ("ID_ZN2C_RES_CLANMATCHDETAILRECORD", 0xb071),
 ];
