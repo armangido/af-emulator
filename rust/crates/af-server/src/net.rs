@@ -97,6 +97,7 @@ pub enum Service {
     Dir,
     Role,
     Zone,
+    Dsm,
 }
 
 impl Service {
@@ -107,6 +108,7 @@ impl Service {
             Self::Dir => "DIR",
             Self::Role => "ROLE",
             Self::Zone => "ZONE",
+            Self::Dsm => "DSM (synthetic)",
         }
     }
 }
@@ -127,6 +129,12 @@ pub fn serve(shared: Arc<Shared>) -> Result<(), NetError> {
         let listener = TcpListener::bind((bind, port)).map_err(|e| NetError::Setup(format!("cannot listen on {bind}:{port} for {}: {e}", svc.label())))?;
         eprintln!("[af-server] {} listening on {bind}:{port}", svc.label());
         listeners.push((svc, listener));
+    }
+    let dsm = shared.zone().cfg.dsm.clone();
+    if dsm.enabled && dsm.synthetic_tcp {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, dsm.port))?;
+        eprintln!("[af-server] synthetic DSM listening on {}", listener.local_addr()?);
+        listeners.push((Service::Dsm, listener));
     }
     for t in spawn_listeners(shared, listeners) {
         let _ = t.join();
@@ -157,6 +165,15 @@ fn accept_loop(listener: TcpListener, svc: Service, shared: Arc<Shared>) {
             };
             let _ = stream.set_nodelay(true);
             let r = match svc {
+                Service::Dsm => {
+                    // Release the zone mutex before reading. A room can be
+                    // waiting for its settings response on the same socket.
+                    let (dsm, timeout) = {
+                        let z = shared.zone();
+                        (z.dsm.clone(), Duration::from_millis(z.cfg.dsm.response_timeout_ms.into()))
+                    };
+                    dsm.serve(stream, timeout)
+                }
                 Service::Version => handle_version(stream),
                 Service::Auth => handle_auth(stream, peer, &shared),
                 Service::Dir => handle_dir(stream, &shared),

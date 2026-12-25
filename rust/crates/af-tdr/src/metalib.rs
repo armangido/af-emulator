@@ -13,6 +13,8 @@
 //!
 //! The reader never trusts a pointer without bounds checks and never executes anything.
 
+mod ds2dsm;
+
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
@@ -78,7 +80,7 @@ pub struct Metalib {
 pub enum MetalibError {
     #[error("cannot read metalib: {0}")]
     Io(#[from] std::io::Error),
-    #[error("metalib is not a TDR v11 file")]
+    #[error("metalib is not a supported TDR file")]
     NotTdr,
     #[error("metalib pointer {0:#x} out of bounds")]
     Bounds(u32),

@@ -12,6 +12,8 @@
 
 pub(crate) mod room_extras;
 mod allocation;
+#[cfg(test)]
+mod dsm_tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -308,10 +310,14 @@ fn main_for_sub(mains: &[af_config::MainChannel], sub: u32) -> Option<&af_config
 }
 
 impl ZoneService {
-    /// Where clients connect for a match, from `[dedicated_server]`. `None` when it is off or
-    /// its key file cannot be read.
+    /// Preflight the configured DS or a connected DSM peer. The final
+    /// per-room address and keys come from assign_ds.
     pub fn ds_info(&self) -> Option<GameServerInfo> {
         let ds = &self.cfg.dedicated_server;
+        if self.cfg.dsm.enabled {
+            // No fallback to tickets when a DSM match fails.
+            return self.dsm.preview(ds.key_bytes().ok()?);
+        }
         if !ds.enabled {
             return None;
         }
@@ -342,6 +348,13 @@ impl ZoneService {
     pub(crate) fn assign_ds(&self, room: &Room, uins: &[u32], new_match: bool, ds: &GameServerInfo, assigned: &mut Option<MatchTickets>) -> Option<Vec<(u32, GameServerInfo)>> {
         let id = room.id;
         let cfg = &self.cfg.dedicated_server;
+        if self.cfg.dsm.enabled {
+            let binding = self.rooms.rooms.get(&id).or_else(|| self.rooms.allocations.get(&id))
+                .filter(|r| std::ptr::eq(*r, room)).map(|r| r.id);
+            let timeout = std::time::Duration::from_millis(self.cfg.dsm.response_timeout_ms.into());
+            let info = self.dsm.assign(binding, &room.settings, new_match, timeout, ds.ds_key)?;
+            return Some(uins.iter().map(|&u| (u, info.clone())).collect());
+        }
         let secret = match cfg.ticket_secret() {
             Ok(Some(secret)) => secret,
             Ok(None) => return Some(uins.iter().map(|&u| (u, ds.clone())).collect()),
@@ -611,7 +624,7 @@ impl ZoneService {
                     return Ok(vec![ResStartMatch(room_err::BADROOMID).frame()?]);
                 }
                 let Some(ds) = self.ds_info() else {
-                    eprintln!("[af-server] A113 uin={uin}: no [dedicated_server] enabled, start refused");
+                    eprintln!("[af-server] A113 uin={uin}: no dedicated server available, start refused");
                     return Ok(vec![ResStartMatch(room_err::CANNOT_FIND_DSAGENT).frame()?]);
                 };
                 let uins: Vec<u32> = self.rooms.rooms[&id].members.iter().map(|m| m.uin).collect();
@@ -623,10 +636,11 @@ impl ZoneService {
                 for m in &mut room.members {
                     m.state = player::STATE_IN_MATCH;
                 }
+                let ds = infos.first().map_or(&ds, |(_, info)| info);
                 eprintln!(
                     "[af-server] A113 uin={uin} room={id} -> A11A {}:{} ({} players)",
                     if ds.use_domain { ds.domain.clone() } else { Ipv4Addr::from(ds.ip.to_le_bytes()).to_string() },
-                    infos.first().map_or(ds.port, |(_, i)| i.port),
+                    ds.port,
                     room.members.len()
                 );
                 let mut out = vec![ResStartMatch(err::ZONE_SUCC).frame()?];

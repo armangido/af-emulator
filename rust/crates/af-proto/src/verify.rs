@@ -106,6 +106,33 @@ pub fn verify_geo_against(lib: &Metalib) -> Report {
     verify_sets(lib, &[crate::geo::GEO_SPECS], &[crate::geo::GEO_MACROS])
 }
 
+/// The v8 DSDSMPkg union is selected by the nested Head.Cmd.
+pub fn verify_ds2dsm_against(lib: &Metalib) -> Report {
+    use crate::ds2dsm::*;
+    use crate::{Message, TdrStruct};
+    let mut rep = verify_sets(lib, &[DS2DSM_SPECS], &[DS2DSM_MACROS]);
+    let root = lib.struct_meta("DSDSMPkg").map(|s| s.fields.as_slice()).unwrap_or_default();
+    if root.len() != 2 || root[0].nested.as_deref() != Some("DSDSMPkgHead")
+        || root[1].nested.as_deref() != Some("DSDSMPkgBody") || root[1].selector.as_deref() != Some("Cmd")
+        || root[1].offset != DSDSMPkgHead::SPEC.native_size
+    {
+        rep.problems.push("invalid DSDSMPkg head/body selector".into());
+    }
+    let arms = lib.struct_meta("DSDSMPkgBody").map(|s| s.fields.as_slice()).unwrap_or_default();
+    for (cmd, name) in [
+        (DSMForwadingPacket::CMD, DSMForwadingPacket::SPEC.name),
+        (DSDSMHeartBeat::CMD, DSDSMHeartBeat::SPEC.name),
+        (DSM2DSControlInfo::CMD, DSM2DSControlInfo::SPEC.name),
+        (ReqUpdateGameSettings::CMD, ReqUpdateGameSettings::SPEC.name),
+        (ResUpdateGameSettings::CMD, ResUpdateGameSettings::SPEC.name),
+    ] {
+        if !arms.iter().any(|f| f.union_case == Some(cmd.into()) && f.nested.as_deref() == Some(name)) {
+            rep.problems.push(format!("DSDSMPkgBody missing {cmd} -> {name}"));
+        }
+    }
+    rep
+}
+
 fn verify_sets(lib: &Metalib, specs: &[&[Spec]], macros: &[&[(&str, i32)]]) -> Report {
     let mut rep = Report::default();
     for spec in specs.iter().flat_map(|s| s.iter()) {

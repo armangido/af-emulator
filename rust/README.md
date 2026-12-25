@@ -217,6 +217,28 @@ Inferred, not read from the game: A10B is followed by A105 for the creator (Pyth
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
 `EPlayerState_*` value.
 
+### Dedicated server manager (synthetic tests only)
+
+`[dsm]` is off by default. PH's `DefaultTGNet.ini` names `DSDSMPkg`, port 9002
+and a three-second heartbeat. The supplied Win32 `TGOnlineDS.SendHeartbeat`
+dispatch ends at a bare return. The real transport, handshake, encryption,
+lease allocation, DS key distribution and command execution remain **not derived**.
+
+For loopback tests set `enabled = true`, `synthetic_tcp = true` and a positive
+`response_timeout_ms` in `[dsm]`. This opens bare TDR over TCP on 127.0.0.1
+and replaces tickets for match assignment. It uses the configured static
+`dedicated_server.key_file` or `key`. The inferred test flow registers on
+heartbeat, chooses a Ready DS matching the room map and mode, and waits for
+a matching successful settings reply before travel. Only rounds, kills, minutes
+and respawn seconds fit the settings request. A timed-out DS needs a fresh
+UniqueID or connection. The zone waits synchronously during assignment.
+
+`ZoneService.dsm` exposes `servers`, `room_server`, `control`, `forward_to_ds`
+and `on_forward`. Supply a `Route` with the DS handle and explicit LeaseID,
+GameRoomKey and DSID. The callback receives that route and opaque bytes.
+It runs on the reader thread, so queue any work requiring the zone lock.
+No zn2ds payloads are generated here. Run `cargo test -p af-server dsm`.
+
 ## PH match modes
 
 `matchmodes` handles personal, solo bounty and Happy Match discovery and queues,

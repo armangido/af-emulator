@@ -10,6 +10,7 @@ pub mod channel;
 pub mod chat;
 pub mod clan;
 pub mod daily;
+pub mod ds2dsm;
 pub mod clan_extra;
 pub mod clan_groups;
 pub mod expiry;
