@@ -61,6 +61,17 @@ pub fn verify_protocol(cfg: &ServerToml, rep: &mut BootReport) -> Result<(), Boo
     Ok(())
 }
 
+/// Inspect the configured game files without opening the configured player database.
+pub fn inspect_game(cfg: &ServerToml) -> Result<(Catalog, BootReport), BootError> {
+    let mut rep = BootReport::default();
+    verify_protocol(cfg, &mut rep)?;
+    let catalog = Catalog::load_dir(&cfg.game.config_dir())?;
+    rep.missions = catalog.missions.tasks.len();
+    rep.items = catalog.items.len();
+    rep.commodities = catalog.commodities.len();
+    Ok((catalog, rep))
+}
+
 pub fn boot(config_path: &Path) -> Result<(ZoneService, BootReport), BootError> {
     boot_config(ServerToml::load(config_path)?)
 }
@@ -73,12 +84,7 @@ pub fn check_in_memory(config_path: &Path) -> Result<(ZoneService, BootReport), 
 }
 
 fn boot_config(cfg: ServerToml) -> Result<(ZoneService, BootReport), BootError> {
-    let mut rep = BootReport::default();
-    verify_protocol(&cfg, &mut rep)?;
-    let catalog = Catalog::load_dir(&cfg.game.config_dir())?;
-    rep.missions = catalog.missions.tasks.len();
-    rep.items = catalog.items.len();
-    rep.commodities = catalog.commodities.len();
+    let (catalog, rep) = inspect_game(&cfg)?;
     let store = Store::open(&cfg.server.database)?;
     Ok((ZoneService::new(cfg, catalog, store), rep))
 }

@@ -13,12 +13,13 @@ use std::net::Ipv4Addr;
 
 use af_proto::ids::err;
 use af_proto::login::wire_ip;
+use af_proto::match_results::ZN2C_NtfSyncMatchRoomState;
 use af_proto::room::{cmd, player, room_err, *};
 use af_proto::{Message, TdrStruct};
 use af_tdr::frame::{AppFrame, ClientFrame};
 
 use crate::lobby::Client;
-use crate::tickets::{Entry, MatchTickets};
+use crate::tickets::{self, Entry, MatchTickets};
 use crate::{Result, ZoneError, ZoneService};
 
 /// Commands handled here.
@@ -35,8 +36,6 @@ pub const ROOM_HANDLED: &[u16] = &[
     cmd::REQ_SETMATCHSETTINGS,
     cmd::REQ_STARTMATCH,
     cmd::REQ_JOINMATCH,
-    cmd::REQ_QUITMATCH,
-    cmd::REQ_SETINMATCH,
 ];
 
 /// `ID_C2ZN_REQ_SETREADYTOOBSERVE`; same empty body as A110.
@@ -75,12 +74,22 @@ impl Room {
         self.members.len() as u8 - self.fighters()
     }
 
-    fn member(&self, uin: u32) -> Option<&Member> {
+    pub(crate) fn member(&self, uin: u32) -> Option<&Member> {
         self.members.iter().find(|m| m.uin == uin)
     }
 
     fn member_mut(&mut self, uin: u32) -> Option<&mut Member> {
         self.members.iter_mut().find(|m| m.uin == uin)
+    }
+
+    fn waiting_if_empty_match(&mut self) -> bool {
+        if !self.playing || self.members.iter().any(|m| m.state == player::STATE_IN_MATCH) {
+            return false;
+        }
+        // Inferred from the zone's participant tracking. Only an empty match releases its tickets.
+        self.playing = false;
+        self.tickets = None;
+        true
     }
 
     fn seat_free(&self, seat: i16) -> bool {
@@ -188,11 +197,24 @@ impl Rooms {
     }
 
     /// Queue `f` for every member of `room` except `skip`.
-    fn notify(&mut self, room: u64, skip: Option<u32>, f: &AppFrame) {
+    pub(crate) fn notify(&mut self, room: u64, skip: Option<u32>, f: &AppFrame) {
         let uins: Vec<u32> = self.rooms.get(&room).map(|r| r.members.iter().map(|m| m.uin).filter(|u| Some(*u) != skip).collect()).unwrap_or_default();
         for u in uins {
             self.push(u, f.clone());
         }
+    }
+
+    pub(crate) fn leave_match(&mut self, uin: u32) -> Option<(u64, i16, bool)> {
+        let id = *self.by_uin.get(&uin)?;
+        let room = self.rooms.get_mut(&id)?;
+        let member = room.member_mut(uin)?;
+        if member.state != player::STATE_IN_MATCH {
+            return None;
+        }
+        let seat = member.seat;
+        // The A119 client handler (TGame.exe 0x1534570) sets this seat to PS_UNREADYTOMATCH.
+        member.state = player::STATE_UNREADY;
+        Some((id, seat, room.waiting_if_empty_match()))
     }
 
     fn create(&mut self, owner: u32, nickname: String, req: ReqCreateMatchRoom) -> &Room {
@@ -230,6 +252,11 @@ impl Rooms {
             let next = room.members[0].clone();
             room.owner = next.uin;
             frames.push(NtfChangeMatchRoomOwner { old_seat: gone.seat, new_seat: next.seat, password: room.password.clone() }.frame()?);
+        }
+        // Inferred for a zone disconnect or room leave. A122's bit 0 selects the room state
+        // (TGame.exe 0x15346d0, GfxMovie_MultiPlayerRoom.OnNotifyMatchRoomState).
+        if room.waiting_if_empty_match() {
+            frames.push(ZN2C_NtfSyncMatchRoomState { room_flags: 0 }.frame()?);
         }
         for f in frames {
             self.notify(id, None, &f);
@@ -270,8 +297,9 @@ impl ZoneService {
                 return None;
             }
         };
-        // One Linux server runs one match, and a new match removes the tickets of the old one.
-        if self.rooms.rooms.values().any(|r| r.id != id && r.playing && r.members.iter().any(|m| m.state == player::STATE_IN_MATCH)) {
+        // A single Linux server runs one match, and a new match removes the tickets of the old one. With a lobby manager every
+        // match has its own port.
+        if self.rooms.rooms.values().any(|r| r.id != id && r.playing && r.tickets.as_ref().is_some_and(|t| t.port.is_none()) && r.members.iter().any(|m| m.state == player::STATE_IN_MATCH)) {
             eprintln!("[af-server] room {id}: the dedicated server is used by another room");
             return None;
         }
@@ -299,11 +327,12 @@ impl ZoneService {
             });
         }
         let mut tickets = if new_match { MatchTickets::default() } else { room.tickets.clone().unwrap_or_default() };
-        if let Err(e) = tickets.send(&host, port, &secret, &players) {
+        let start = tickets::Room { mode: room.settings.mode_id, map: room.settings.map_id, flags: room.settings.flags, max: room.fighter_capacity };
+        if let Err(e) = tickets.send(&host, port, &secret, &players, new_match.then_some(&start)) {
             eprintln!("[af-server] room {id}: join tickets refused by {host}:{port}: {e}");
             return None;
         }
-        let out = uins.iter().map(|&u| (u, GameServerInfo { ds_key: tickets.key(u), ..ds.clone() })).collect();
+        let out = uins.iter().map(|&u| (u, GameServerInfo { ds_key: tickets.key(u), port: tickets.port.unwrap_or(ds.port), ..ds.clone() })).collect();
         room.tickets = Some(tickets);
         Some(out)
     }
@@ -325,10 +354,16 @@ impl ZoneService {
             eprintln!("[af-server] mission checkpoint failed: {e}");
         }
         self.mission_since.remove(&uin);
+        self.mail_ready.remove(&uin);
         if self.online.remove(&uin)
             && let Err(e) = self.announce_presence(uin, af_proto::friend::EFST_LOGOUT)
         {
             eprintln!("[af-server] uin {uin}: telling friends about the logout failed: {e}");
+        }
+        // A404/A406 are live notifications (GfxMovie_Chat.OnChatReceivedBroadcast/P2P).
+        // Drop unread chat on disconnect so a new connection never inherits the old inbox.
+        if let Some(outbox) = self.rooms.outbox.get_mut(&uin) {
+            outbox.retain(|f| !matches!(f.cmd, af_proto::chat::ZN2C_NtfChatBroadcast::CMD | af_proto::chat::ZN2C_NtfChatP2P::CMD));
         }
         if let Err(e) = self.rooms.leave(uin, 0) {
             eprintln!("[af-server] uin {uin}: leaving room on disconnect failed: {e}");
@@ -471,7 +506,7 @@ impl ZoneService {
                 eprintln!(
                     "[af-server] A113 uin={uin} room={id} -> A11A {}:{} ({} players)",
                     if ds.use_domain { ds.domain.clone() } else { Ipv4Addr::from(ds.ip.to_le_bytes()).to_string() },
-                    ds.port,
+                    infos.first().map_or(ds.port, |(_, i)| i.port),
                     room.members.len()
                 );
                 let mut out = vec![ResStartMatch(err::ZONE_SUCC).frame()?];
@@ -497,29 +532,6 @@ impl ZoneService {
                     (_, None) => Ok(vec![ResJoinMatch { result: room_err::CANNOT_FIND_DSAGENT, ds: GameServerInfo::default() }.frame()?]),
                     (false, _) => Ok(vec![ResJoinMatch { result: room_err::BADROOMID, ds: GameServerInfo::default() }.frame()?]),
                 }
-            }
-            cmd::REQ_QUITMATCH => {
-                if let Some(&id) = self.rooms.by_uin.get(&uin)
-                    && let Some(room) = self.rooms.rooms.get_mut(&id)
-                {
-                    if let Some(m) = room.member_mut(uin) {
-                        m.state = player::STATE_UNREADY;
-                    }
-                    if !room.members.iter().any(|m| m.state == player::STATE_IN_MATCH) {
-                        room.playing = false;
-                    }
-                }
-                Ok(vec![ResQuitMatch(err::ZONE_SUCC).frame()?])
-            }
-            cmd::REQ_SETINMATCH => {
-                let r: ReqSetInMatch = decode(body)?;
-                let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(Vec::new()) };
-                let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
-                let Some(m) = room.member_mut(uin) else { return Ok(Vec::new()) };
-                m.state = if r.0 != 0 { player::STATE_IN_MATCH } else { player::STATE_UNREADY };
-                let ntf = NtfSetInMatch(m.seat).frame()?;
-                self.rooms.notify(id, Some(uin), &ntf);
-                Ok(Vec::new())
             }
             other => Err(ZoneError::Unhandled(other)),
         }
@@ -751,12 +763,119 @@ mod tests {
         let again = send(&mut z, &mut b, cmd::REQ_JOINMATCH, &ReqJoinMatch(0));
         assert_eq!(ResJoinMatch::from_bytes(&again[0].body).unwrap().ds.ds_key, key(&other[0]));
         let texts = server.join().unwrap();
-        assert_eq!(texts[0].lines().count(), 3);
+        assert_eq!(texts[0].lines().count(), 4);
+        assert_eq!(texts[0].lines().nth(1), Some("room mode=2 map=22 flags=0 max=8"));
+        assert_eq!(texts[1].lines().count(), 2);
         assert_eq!(texts[0].lines().next(), texts[1].lines().next());
 
         // The server does not answer any more: nobody is sent.
         let out = send(&mut z, &mut a, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
         assert_eq!(ResStartMatch::from_bytes(&out[0].body).unwrap().0, room_err::CANNOT_FIND_DSAGENT);
+    }
+
+    /// With a lobby manager two rooms play at the same time, each on the port the manager names.
+    #[test]
+    fn a_lobby_manager_gives_every_room_a_port() {
+        let (port, server) = crate::tickets::tests::fake_lobbies("the-right-secret-1", &[Some(7801), Some(7802), Some(7801)]);
+        let mut z = svc(&format!("[dedicated_server]\nenabled = true\nhost = \"127.0.0.1\"\nport = 7790\nsecret = \"the-right-secret-1\"\nlobby_port = {port}\n"));
+        let (mut a, mut b, mut c) = (player(&mut z, 10001, "Ana"), player(&mut z, 10002, "Ben"), player(&mut z, 10003, "Cy"));
+        let id = create(&mut z, &mut a);
+        create(&mut z, &mut b);
+        for (who, want) in [(&mut a, 7801), (&mut b, 7802)] {
+            let out = send(&mut z, who, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+            assert_eq!(cmds(&out), [cmd::RES_STARTMATCH, cmd::NTF_STARTMATCH]);
+            assert_eq!(NtfStartMatch::from_bytes(&out[1].body).unwrap().ds.port, want);
+        }
+        send(&mut z, &mut c, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, ..Default::default() });
+        let late = send(&mut z, &mut c, cmd::REQ_JOINMATCH, &ReqJoinMatch(0));
+        assert_eq!(ResJoinMatch::from_bytes(&late[0].body).unwrap().ds.port, 7801);
+        let texts = server.join().unwrap();
+        assert!(!texts[2].contains("room "));
+        assert_eq!(texts[0].lines().next(), texts[2].lines().next());
+    }
+
+    #[test]
+    fn match_exit_updates_the_room_and_keeps_the_profile() {
+        use af_proto::match_results::{C2ZN_ReqQuitMatch, ZN2C_NtfQuitMatch};
+
+        let (port, dedicated) = crate::tickets::tests::fake_server("match-exit-secret", 1);
+        let mut z = svc(&format!("[dedicated_server]\nenabled = true\nhost = \"127.0.0.1\"\nsecret = \"match-exit-secret\"\nlobby_port = {port}\n"));
+        let (mut a, mut b, mut c, mut other) = (
+            player(&mut z, 10001, "Ana"),
+            player(&mut z, 10002, "Ben"),
+            player(&mut z, 10003, "Cy"),
+            player(&mut z, 10004, "Dan"),
+        );
+        let room_id = create(&mut z, &mut a);
+        create(&mut z, &mut other);
+        send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id, ..Default::default() });
+        send(&mut z, &mut a, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+        dedicated.join().unwrap();
+        send(&mut z, &mut c, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id, ..Default::default() });
+        z.rooms.take_outbox(a.uin);
+        z.rooms.take_outbox(b.uin);
+        assert!(z.rooms.room_of(a.uin).unwrap().tickets.is_some());
+        let before = z.store.load_player(a.uin).unwrap().unwrap();
+
+        let out = send(&mut z, &mut a, cmd::REQ_SETINMATCH, &ReqSetInMatch(1));
+        assert!(out.is_empty());
+        for uin in [b.uin, c.uin] {
+            let pushed = z.rooms.take_outbox(uin);
+            assert_eq!(cmds(&pushed), [cmd::NTF_SETINMATCH]);
+            assert_eq!(NtfSetInMatch::from_bytes(&pushed[0].body).unwrap().0, 0);
+        }
+
+        let out = send(&mut z, &mut a, C2ZN_ReqQuitMatch::CMD, &C2ZN_ReqQuitMatch { padding: 1 });
+        assert_eq!(cmds(&out), [cmd::RES_QUITMATCH, ZN2C_NtfQuitMatch::CMD]);
+        assert_eq!(ResQuitMatch::from_bytes(&out[0].body).unwrap().0, err::ZONE_SUCC);
+        assert_eq!(ZN2C_NtfQuitMatch::from_bytes(&out[1].body).unwrap().seat_index, 0);
+        for uin in [b.uin, c.uin] {
+            assert_eq!(z.rooms.take_outbox(uin), [out[1].clone()]);
+        }
+        let room = z.rooms.room_of(a.uin).unwrap();
+        assert!(room.playing && room.tickets.is_some());
+        assert_eq!(room.member(b.uin).unwrap().state, player::STATE_IN_MATCH);
+        assert_eq!(room.member(a.uin).unwrap().state, player::STATE_UNREADY);
+
+        let out = send(&mut z, &mut b, cmd::REQ_SETINMATCH, &ReqSetInMatch(0));
+        assert_eq!(cmds(&out), [ZN2C_NtfQuitMatch::CMD, ZN2C_NtfSyncMatchRoomState::CMD]);
+        assert_eq!(ZN2C_NtfQuitMatch::from_bytes(&out[0].body).unwrap().seat_index, 1);
+        assert_eq!(ZN2C_NtfSyncMatchRoomState::from_bytes(&out[1].body).unwrap().room_flags, 0);
+        for uin in [a.uin, c.uin] {
+            assert_eq!(z.rooms.take_outbox(uin), out);
+        }
+        assert!(z.rooms.take_outbox(other.uin).is_empty());
+        let room = z.rooms.room_of(a.uin).unwrap();
+        assert!(!room.playing && room.tickets.is_none());
+        assert!(room.members.iter().all(|m| m.state == player::STATE_UNREADY));
+        let after = z.store.load_player(a.uin).unwrap().unwrap();
+        assert_eq!((after.experience, after.wallet), (before.experience, before.wallet));
+
+        assert!(send(&mut z, &mut b, cmd::REQ_SETINMATCH, &ReqSetInMatch(1)).is_empty());
+        let duplicate = send(&mut z, &mut a, C2ZN_ReqQuitMatch::CMD, &C2ZN_ReqQuitMatch::default());
+        assert_eq!(cmds(&duplicate), [cmd::RES_QUITMATCH]);
+        assert!(z.rooms.take_outbox(b.uin).is_empty());
+    }
+
+    #[test]
+    fn last_active_member_disconnect_returns_late_arrival_to_waiting_room() {
+        let mut z = svc("[dedicated_server]\nenabled = true\nhost = \"127.0.0.1\"\n");
+        let (mut a, mut b) = (player(&mut z, 10001, "Ana"), player(&mut z, 10002, "Ben"));
+        let room_id = create(&mut z, &mut a);
+        send(&mut z, &mut a, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+        send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id, ..Default::default() });
+        let out = send(&mut z, &mut b, cmd::REQ_SETINMATCH, &ReqSetInMatch(1));
+        assert!(out.is_empty());
+        assert_eq!(cmds(&z.rooms.take_outbox(a.uin)), [cmd::NTF_ENTERMATCHROOM]);
+
+        z.on_disconnect(a.uin);
+        let out = z.rooms.take_outbox(b.uin);
+        assert_eq!(cmds(&out), [cmd::NTF_LEAVEMATCHROOM, cmd::NTF_CHANGEMATCHROOMOWNER, ZN2C_NtfSyncMatchRoomState::CMD]);
+        let room = z.rooms.room_of(b.uin).unwrap();
+        assert_eq!(room.owner, b.uin);
+        assert!(!room.playing);
+        let out = send(&mut z, &mut b, cmd::REQ_JOINMATCH, &ReqJoinMatch(0));
+        assert_eq!(ResJoinMatch::from_bytes(&out[0].body).unwrap().result, room_err::BADROOMID);
     }
 
     #[test]

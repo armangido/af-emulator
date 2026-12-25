@@ -715,6 +715,29 @@ mod tests {
     }
 
     #[test]
+    fn profile_publishes_mail_and_active_missions_before_hints() {
+        use af_proto::{login, mail::ZN2C_NtfOfflineMsgList};
+
+        let (mut z, mut c) = setup(2080);
+        let accepted = accept(&mut z, &mut c, 37);
+        assert_eq!(accepted.result, SUCC);
+        z.on_disconnect(USER);
+        z.on_connect(USER);
+        let mut returning = Client::new(USER);
+        z.ensure_session(&mut returning).unwrap();
+        returning.awaiting_ff05 = true;
+        let frames = send(&mut z, &mut returning, login::NtfAntibotCliVer(9060));
+        let position = |cmd| frames.iter().position(|f| f.cmd == cmd).unwrap();
+        assert!(position(ZN2C_NtfOfflineMsgList::CMD) < position(ZN2C_NtfMisInfo::CMD));
+        assert!(position(ZN2C_NtfMisInfo::CMD) < position(login::NtfZoneHints::CMD));
+        assert_eq!(one::<ZN2C_NtfMisInfo>(&frames).missions[0].gid, accepted.mission.gid);
+        assert!(z.mail_ready.contains(&USER));
+        z.on_disconnect(USER);
+        assert!(!z.mail_ready.contains(&USER));
+        assert!(!z.mission_since.contains_key(&USER));
+    }
+
+    #[test]
     fn rank_award_boundaries_and_active_target_types() {
         let cat = catalog();
         let t = &cat.missions.tasks[&37];

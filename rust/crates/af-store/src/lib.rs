@@ -4,12 +4,14 @@
 //! profile + wallet + full inventory replacement + new money-flow rows commit together.
 
 use af_game::{MoneyFlowRow, PlayerState, Prop, Wallet};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod admin;
 pub mod clan;
 pub mod friend;
+pub mod mail;
 pub mod mission;
 pub use clan::{Clan, ClanMember, ClanRequest};
 pub use friend::Contact;
@@ -120,6 +122,8 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(clan::CLAN_SCHEMA)?;
         conn.execute_batch(friend::FRIEND_SCHEMA)?;
+        conn.execute_batch(mail::MAIL_SCHEMA)?;
+        conn.execute_batch(admin::ADMIN_SCHEMA)?;
         conn.execute_batch(mission::SCHEMA)?;
         Ok(Self { conn })
     }
@@ -177,11 +181,17 @@ impl Store {
 
     /// Persist the whole player state plus new money-flow rows atomically.
     pub fn save_player(&mut self, st: &PlayerState, moneyflow: &[MoneyFlowRow], reason: &str) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::write_player(&tx, st, moneyflow, reason)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_player(tx: &Transaction<'_>, st: &PlayerState, moneyflow: &[MoneyFlowRow], reason: &str) -> Result<()> {
         if st.uin < 10001 {
             return Err(StoreError::Invalid(format!("uin {} below 10001", st.uin)));
         }
         let now = utc_now_iso();
-        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO player_profiles(uin, nickname, experience, current_role_gid, current_bag_gid, next_gid, created_at, updated_at)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
@@ -217,10 +227,9 @@ impl Store {
                 ])?;
             }
         }
-        Self::save_flow(&tx, st.uin, moneyflow, &now)?;
+        Self::save_flow(tx, st.uin, moneyflow, &now)?;
         let meta = format!("{{\"reason\": \"{}\", \"at\": \"{now}\"}}", reason.replace(['"', '\\'], ""));
         tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", params![format!("player_state_last_save:{}", st.uin), meta])?;
-        tx.commit()?;
         Ok(())
     }
 
