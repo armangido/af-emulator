@@ -49,16 +49,18 @@ impl Store {
 
     /// A replayed settlement may neither reduce a total nor change a completion date.
     /// Return only newly inserted levels, so a replay emits no duplicate notices.
-    pub fn advance_achievement(&mut self, uin: u32, id: u32, total: u32, levels: &[u8], now: i64) -> Result<Vec<u8>> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
+    pub fn advance_achievement(&self, uin: u32, id: u32, total: u32, levels: &[u8], now: i64) -> Result<Vec<u8>> {
+        // Join the existing match transaction when settling all players together.
+        let tx = self.conn.is_autocommit()
+            .then(|| rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)).transpose()?;
+        self.conn.execute(
             "INSERT INTO rs_achievement_progress(uin,id,total) VALUES(?,?,?)
                     ON CONFLICT(uin,id) DO UPDATE SET total=MAX(total,excluded.total)",
             params![uin, id, total],
         )?;
         let mut new = Vec::new();
         for &level in levels {
-            if tx.execute(
+            if self.conn.execute(
                 "INSERT INTO rs_achievement_history(uin,id,level,completed_at) VALUES(?,?,?,?)
                            ON CONFLICT(uin,id,level) DO NOTHING",
                 params![uin, id, level, now],
@@ -67,7 +69,7 @@ impl Store {
                 new.push(level);
             }
         }
-        tx.commit()?;
+        if let Some(tx) = tx { tx.commit()?; }
         Ok(new)
     }
 

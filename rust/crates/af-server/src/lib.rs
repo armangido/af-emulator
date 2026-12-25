@@ -28,6 +28,7 @@ pub mod net;
 pub mod rooms;
 pub mod tickets;
 pub mod web;
+pub mod zn2ds;
 
 use af_catalog::Catalog;
 use af_config::{PropNotifyCmd, ServerToml};
@@ -72,6 +73,7 @@ pub struct ZoneService {
     /// Match rooms on this zone.
     pub rooms: rooms::Rooms,
     pub dsm: dsm::Dsm,
+    ds_matches: zn2ds::Matches,
     teams: teams::Teams,
     pub matchmodes: matchmodes::MatchModes,
     /// UINs with a live zone connection.
@@ -106,7 +108,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), dsm: Default::default(), teams: Default::default(), matchmodes: Default::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default(), mission_since: Default::default() }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), dsm: Default::default(), ds_matches: Default::default(), teams: Default::default(), matchmodes: Default::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default(), mission_since: Default::default() }
     }
 
     pub(crate) fn now(&self) -> i64 {
@@ -241,6 +243,7 @@ impl ZoneService {
     }
 
     pub fn handle(&mut self, s: &mut ZoneSession, req: &ClientFrame) -> Result<Vec<AppFrame>> {
+        self.refresh_match_balances(s)?;
         let body = &req.frame.body;
         match req.frame.cmd {
             // TGOnlineClient.OnlineNotify_PropExpire (A33C) is a hint.
@@ -478,6 +481,7 @@ impl ZoneService {
 
     /// Publish online expirations, surviving mount changes and any replacement role.
     pub fn tick_expiry(&mut self, s: &mut ZoneSession) -> Result<Vec<AppFrame>> {
+        self.refresh_match_balances(s)?;
         let before = s.state.clone();
         let removed = Inventory::new(&mut s.state, &self.catalog).expire(self.now());
         if removed.is_empty() { return Ok(Vec::new()); }

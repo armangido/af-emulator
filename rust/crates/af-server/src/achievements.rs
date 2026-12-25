@@ -111,7 +111,7 @@ impl ZoneService {
     /// Match settlement supplies a verified absolute lifetime total for a PH AchiID
     /// (1 for a satisfied non-counter condition). Deliver returned C005s to this UIN.
     /// TGAchievementManager.UpdateNewAchievedData / GfxMovie_NewAchievedArrived.ShowNewAchieved.
-    pub fn record_achievement_progress(&mut self, uin: u32, id: u32, total: u32) -> Result<Vec<AppFrame>> {
+    pub fn record_achievement_progress(&self, uin: u32, id: u32, total: u32) -> Result<Vec<AppFrame>> {
         let Some(stages) = self.catalog.achievements.levels.get(&id) else { return Ok(vec![]) };
         if total == 0 {
             return Ok(vec![]);

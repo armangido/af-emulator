@@ -199,6 +199,10 @@ pub struct Rooms {
 }
 
 impl Rooms {
+    pub(crate) fn match_room(&self, id: u64) -> Option<&Room> {
+        self.rooms.get(&id).or_else(|| self.allocations.get(&id))
+    }
+
     pub fn room_of(&self, uin: u32) -> Option<&Room> {
         self.by_uin.get(&uin).and_then(|id| self.rooms.get(id))
     }
@@ -456,6 +460,7 @@ impl ZoneService {
 
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
+        self.ds_matches.refresh.remove(&uin);
         if let Err(e) = self.team_disconnect(uin) { eprintln!("[af-server] leaving party failed: {e}"); }
         // A005 LastLogoutTime (PH PlayerInfo). Only profile_frames records a
         // login and sets mail_ready. A transport alone has no matching login.

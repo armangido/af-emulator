@@ -38,6 +38,7 @@ const ZONE_SPECS: &[&[Spec]] = &[
     crate::settings::SETTINGS_SPECS,
     crate::mission::MISSION_SPECS,
     crate::match_results::MATCH_RESULTS_SPECS,
+    crate::zn2ds::SCOREBOARD_SPECS,
     crate::matchmodes::MATCHMODES_SPECS,
     crate::records::RECORDS_SPECS,
     MAIL_SPECS,
@@ -72,6 +73,8 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
     crate::mission::MISSION_MACROS,
     crate::mission::MISSION_ENUM_MACROS,
     crate::match_results::MATCH_RESULTS_MACROS,
+    crate::zn2ds::SCOREBOARD_MACROS,
+    crate::zn2ds::PVP_MACROS,
     crate::matchmodes::MATCHMODES_MACROS,
     crate::matchmodes::codes::MATCHMODES_VALUES,
     crate::records::RECORDS_MACROS,
@@ -98,7 +101,40 @@ pub fn verify_against(lib: &Metalib) -> Report {
             rep.problems.push(format!("{owner}.{field}: union selector metalib={actual:?} server={selector}"));
         }
     }
+    let pvp = crate::zn2ds::PVP;
+    for (union, arm) in [("StatisReport", "PVPStatisReport"), ("ZN2CEndMatchStatis", "ZN2CPVPStatis")] {
+        if !lib.struct_meta(union).is_some_and(|s| s.fields.iter().any(|f| {
+            f.nested.as_deref() == Some(arm) && f.union_range == Some((*pvp.start() as u32, *pvp.end() as u32))
+        })) {
+            rep.problems.push(format!("{union}: missing regular PvP range for {arm}"));
+        }
+    }
+    let selector = lib.struct_meta("ZN2C_NtfEndMatch")
+        .and_then(|s| s.fields.iter().find(|f| f.name == "Statis"))
+        .and_then(|f| f.selector.as_deref());
+    if selector != Some("MatchType") {
+        rep.problems.push("ZN2C_NtfEndMatch.Statis must select on MatchType".into());
+    }
     rep
+}
+
+/// Separate PH v8 library. The command macro and the selected body must agree.
+pub fn verify_zn2ds_against(lib: &Metalib) -> Report {
+    use crate::zn2ds::*;
+    let mut report = verify_sets(lib, &[ZN2DS_SPECS], &[ZN2DS_MACROS, FORWARD_MACROS]);
+    use crate::{Message, TdrStruct};
+    for (cmd, body) in [
+        (GameReportNotify::CMD, GameReportNotify::SPEC.name),
+        (SyncPlayerInfoReq::CMD, SyncPlayerInfoReq::SPEC.name),
+        (SyncPlayerInfoRes::CMD, SyncPlayerInfoRes::SPEC.name),
+    ] {
+        if !lib.struct_meta("ZN2DSPkgBody").is_some_and(|s| {
+            s.fields.iter().any(|f| f.union_case == Some(u32::from(cmd)) && f.nested.as_deref() == Some(body))
+        }) {
+            report.problems.push(format!("ZN2DSPkgBody: missing {body} for {cmd}"));
+        }
+    }
+    report
 }
 
 /// Zone-list protocol (`proto_c2geo.tdr`).
@@ -250,6 +286,7 @@ mod tests {
                 // Native sizes of the unmodelled structs, from proto_c2zn.tdr.
                 let capacity = match n {
                     "Activity" => 258,
+                    "ZN2CEndMatchStatis" => 50333,
                     // Chat unions have their own verifier outside ZONE_SPECS.
                     "ChatPkg" => <crate::chat::ChatPkg as crate::TdrStruct>::SPEC.native_size,
                     "DetailedMainChnlInfo" => 315,

@@ -65,6 +65,16 @@ pub fn verify_protocol(cfg: &ServerToml, rep: &mut BootReport) -> Result<(), Boo
         rep.macros_checked += d.macros_checked;
         rep.mismatches.extend(d.problems.into_iter().map(|p| format!("proto_ds2dsm: {p}")));
     }
+    let ds_path = path.with_file_name("proto_zn2ds.tdr");
+    if ds_path.exists() {
+        let data = std::fs::read(&ds_path).map_err(|e| BootError::Metalib(e.to_string()))?;
+        let ds = Metalib::parse_v8(&data).map_err(|e| BootError::Metalib(format!("proto_zn2ds: {e}")))?;
+        let report = af_proto::verify::verify_zn2ds_against(&ds);
+        rep.structs_checked += report.structs_checked;
+        rep.fields_checked += report.fields_checked;
+        rep.macros_checked += report.macros_checked;
+        rep.mismatches.extend(report.problems.into_iter().map(|p| format!("proto_zn2ds: {p}")));
+    }
     if !rep.mismatches.is_empty() && cfg.game.verify_protocol == VerifyMode::Strict {
         return Err(BootError::Mismatch(rep.mismatches.len()));
     }

@@ -15,6 +15,7 @@
 
 mod ds2dsm;
 
+mod v8;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
@@ -40,6 +41,7 @@ pub mod ty {
     pub const I64: u32 = 11;
     pub const U64: u32 = 12;
     pub const DATETIME: u32 = 15;
+    pub const FLOAT: u32 = 17;
     pub const IP: u32 = 19;
     pub const STRING: u32 = 21;
 }
@@ -58,6 +60,8 @@ pub struct FieldMeta {
     pub selector: Option<String>,
     /// Selector value of a union arm (ChatInfo arm record word 0).
     pub union_case: Option<u32>,
+    /// Inclusive selector interval for ranged v11 arms (words 32, 31).
+    pub union_range: Option<(u32, u32)>,
     pub comment: Option<String>,
 }
 
@@ -190,6 +194,7 @@ impl Metalib {
                     nested,
                     selector,
                     union_case: (f[0] != NONE).then_some(f[0]),
+                    union_range: (f[0] == NONE && f[32] < f[31] && f[31] != NONE).then_some((f[32], f[31])),
                     comment: raw.text(f[36]),
                 });
             }
