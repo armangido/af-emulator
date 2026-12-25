@@ -152,22 +152,7 @@ fn logged_role_bag_weapon_switches_survive_ff05() {
     equip(&mut svc, &mut s, other, 1, 11);
     assert_eq!(s.state.prop(phantom).unwrap().owner_gid, 1);
     equip(&mut svc, &mut s, phantom, 1, 10);
-    let mut client = Client::new(s.state.uin);
-    client.session = Some(svc.open_session(client.uin).unwrap());
-    assert_eq!(client.session.as_ref().unwrap().state, s.state);
-    client.awaiting_ff05 = true;
-    let frames = svc.handle_client(&mut client, &ClientFrame { seq: 1, frame: NtfAntibotCliVer(9060).frame().unwrap() }).unwrap();
-    let profiles: Vec<_> = frames
-        .iter()
-        .filter(|f| f.cmd == NtfPlayerInfo::CMD)
-        .map(|f| NtfPlayerInfo::from_bytes(&f.body).unwrap().info.cur_role_gid)
-        .collect();
-    assert_eq!(profiles, [s.ids.to_wire(phantom); 2]);
-    let props: Vec<_> = frames
-        .iter()
-        .filter(|f| f.cmd == NtfPlayerProps::CMD)
-        .flat_map(|f| NtfPlayerProps::from_bytes(&f.body).unwrap().props)
-        .collect();
+    let (_, props) = relogin(&mut svc, &s, s.ids.to_wire(phantom));
     for (id, owner, loc) in [
         (gid(1), 0, 10),
         (phantom, 1, 10),
@@ -378,4 +363,132 @@ fn legacy_configuration_cannot_send_an_operation_as_a_wallet() {
     svc.cfg = ServerToml::parse("[inventory]\nprop_operation_notify = 'legacy-a00a'").unwrap();
     let mut s = svc.open_session(10003).unwrap();
     equip(&mut svc, &mut s, gid(3), 1, 12);
+}
+
+fn relogin(svc: &mut ZoneService, s: &ZoneSession, expected_gid: u64) -> (ZoneSession, Vec<PropInfo>) {
+    let mut client = Client::new(s.state.uin);
+    client.session = Some(svc.open_session(client.uin).unwrap());
+    assert_eq!(client.session.as_ref().unwrap().state, s.state);
+    client.awaiting_ff05 = true;
+    let frames = svc.handle_client(&mut client, &ClientFrame { seq: 1, frame: NtfAntibotCliVer(9060).frame().unwrap() }).unwrap();
+    let profiles: Vec<_> = frames
+        .iter()
+        .filter(|f| f.cmd == NtfPlayerInfo::CMD)
+        .map(|f| NtfPlayerInfo::from_bytes(&f.body).unwrap().info.cur_role_gid)
+        .collect();
+    assert_eq!(profiles, [expected_gid; 2]);
+    let props: Vec<_> = frames
+        .iter()
+        .filter(|f| f.cmd == NtfPlayerProps::CMD)
+        .flat_map(|f| NtfPlayerProps::from_bytes(&f.body).unwrap().props)
+        .collect();
+    (client.session.unwrap(), props)
+}
+
+fn mall_service() -> ZoneService {
+    let mut svc = service();
+    let installed = std::path::Path::new("/mnt/media/AssaultFirePH/TGame/Config");
+    let dir = std::env::var_os("AF_PH_CONFIG_DIR").map(std::path::PathBuf::from)
+        .or_else(|| installed.is_dir().then(|| installed.to_owned()));
+    if let Some(dir) = dir {
+        svc.catalog = Catalog::load_dir(&dir).unwrap();
+    } else {
+        // Same PH DefaultItemLibrary and DefaultCommodityLibrary fields for CI without the game.
+        let rows = b"RawItemDatas=(nItemID=100382,ResID1=1897922560,ResID2=0,Location=11,ConsumeType=1)
+RawItemDatas=(nItemID=300092,ResID1=1048576,ResID2=1179665,Location=-1)
+RawItemDatas=(nItemID=300093,ResID1=2097152,ResID2=1179665,Location=-1)
+RawItemDatas=(nItemID=100387,ResID1=268435456,ResID2=1180369,Location=0)
+RawItemDatas=(nItemID=100016,ResID1=1881145344,ResID2=0,Location=11,ConsumeType=0)
+RawItemDatas=(nItemID=300012,ResID1=1048576,ResID2=131089,Location=-1)
+RawItemDatas=(nItemID=300013,ResID1=2097152,ResID2=131089,Location=-1)
+RawItemDatas=(nItemID=100023,ResID1=268435456,ResID2=131105,Location=0)";
+        let comms = b"RawCommodityDatas=(nCommodityID=200373,nSaleType=3,nSaleSubType=5,sCommodityType=\"TP\",nPriceArray=(12,29,55),nAvailPreiodArray=(24,72,168),nItemIDArray=(100382,300092,300093,100387))
+RawCommodityDatas=(nCommodityID=200019,nSaleType=3,nSaleSubType=5,sCommodityType=\"TP\",nPriceArray=(200),nAvailPreiodArray=(-1),nItemIDArray=(100016,300012,300013,100023))
+RawCommodityDatas=(nCommodityID=200616,nSaleType=4,nSaleSubType=10,sCommodityType=\"TP\",nPriceArray=(6000),nAvailPreiodArray=(-1),nItemIDArray=(100599,300119,300120,100601,100600,300121,300122,100602))";
+        let catalog = Catalog::from_plaintext(rows, comms).unwrap();
+        svc.catalog.items.extend(catalog.items);
+        svc.catalog.commodities.extend(catalog.commodities);
+    }
+    svc
+}
+
+#[test]
+fn mall_default_role_is_visible_at_buy_complete_and_survives_relogin() {
+    let mut svc = mall_service();
+    let mut s = svc.open_session(10003).unwrap();
+    // Bella (one day), then Falcon (permanent). Split Falcon across A00A frames.
+    for (commodity_id, item_id, price, hours, chunk) in [(200373, 100382, 12, 24, 5), (200019, 100016, 200, -1, 2)] {
+        svc.cfg.inventory.update_props_per_packet = chunk;
+        let old_role = s.state.current_role_gid;
+        let buy = ReqBuyCommodity {
+            buy_type: ids::EBUY_MYSELF_SINGLE,
+            consignee: u64::from(s.state.uin),
+            pay_type: live::PAY_TP,
+            commodities: vec![ShopCommodity { commodity_id, price_index: 0, price, voucher_id: 0 }],
+            ..Default::default()
+        };
+        let frames = call(&mut svc, &mut s, &buy);
+        assert_eq!(s.state.current_role_gid, old_role); // Cancel needs no rollback.
+        let at = frames.iter().position(|f| f.cmd == ResBuyCommodity::CMD).unwrap();
+        let result = ResBuyCommodity::from_bytes(&frames[at].body).unwrap();
+        assert_eq!((result.result, result.buy_type, result.consume_tp), (err::SHOP_SUCC, buy.buy_type, price));
+        let line = &result.commodities[0];
+        assert_eq!(line.commodity_id, commodity_id);
+        assert_eq!(line.props.len(), 4);
+        // TGOnlineShopData.IsEquipCommodity can only see rows already installed at A506.
+        let mut visible = std::collections::HashMap::new();
+        for f in &frames[..at] {
+            assert_eq!(f.cmd, NtfUpdatePlayerProperty::CMD);
+            let update = NtfUpdatePlayerProperty::from_bytes(&f.body).unwrap();
+            assert_eq!(update.reason, update_reason::BUY);
+            assert_ne!(update.update_flag & live::UPDATE_FLAG_PROP, 0);
+            for row in update.props {
+                assert_eq!(row.op_type, update_op::ADD);
+                assert!(visible.insert(row.prop.gid, row.prop).is_none());
+            }
+        }
+        assert_eq!(visible.len(), line.props.len(), "A00A rows missing at A506 for {commodity_id}");
+        for p in &line.props {
+            assert_eq!(visible[&p.gid].item_id, p.item_id);
+        }
+        // TGResManager.Bind_Role = 7, TGame 0x1462160 takes the top nibble.
+        let role = line.props.iter()
+            .find(|p| svc.catalog.item(visible[&p.gid].item_id).unwrap().resource_id.unwrap() >> 60 == 7)
+            .unwrap();
+        let row = &visible[&role.gid];
+        assert_eq!((role.item_id, role.avail_hour, row.availability_hour), (item_id, hours, hours));
+        assert_eq!((row.owner_gid, row.location), (0, location::ROLE2));
+        assert_eq!(role.gid >> 32, u64::from(s.state.uin));
+        // SetAsDefaultRole -> OnlineRequest_SetCurrentRole (0x13e1bf5).
+        let op = PropOperation { operation: prop_op::EQUIP, subject_gid: role.gid, target_gid: live::ROOT_OWNER, location: row.location };
+        let reply = call(&mut svc, &mut s, &ReqPropOperation(op));
+        assert_eq!(reply[0].cmd, ResPropOperation::CMD);
+        let ack = ResPropOperation::from_bytes(&reply[0].body).unwrap();
+        assert_eq!((ack.result, ack.op), (err::ZONE_SUCC, op));
+
+        let (loaded, props) = relogin(&mut svc, &s, role.gid);
+        let mounted = props.iter().find(|p| p.gid == role.gid).unwrap();
+        assert_eq!((mounted.item_id, mounted.owner_gid, mounted.location), (item_id, op.target_gid, op.location));
+        s = loaded;
+    }
+}
+
+#[test]
+fn cart_and_suit_with_roles_keep_the_existing_purchase_order() {
+    let mut svc = mall_service();
+    let mut s = svc.open_session(10003).unwrap();
+    // TGOnlineShopData.OnBuyComplete skips IsEquipCommodity for BuyCart (2)
+    // and bSuitInCommodity, including Sofia & Angela (sale type 4, subtype 10).
+    for (buy_type, commodity_id, price) in [(2, 200373, 12), (ids::EBUY_MYSELF_SINGLE, 200616, 6000)] {
+        let buy = ReqBuyCommodity {
+            buy_type,
+            consignee: u64::from(s.state.uin),
+            pay_type: live::PAY_TP,
+            commodities: vec![ShopCommodity { commodity_id, price_index: 0, price, voucher_id: 0 }],
+            ..Default::default()
+        };
+        let frames = call(&mut svc, &mut s, &buy);
+        assert_eq!(frames[0].cmd, ResBuyCommodity::CMD);
+        assert_eq!(frames[1].cmd, NtfUpdatePlayerProperty::CMD);
+    }
 }

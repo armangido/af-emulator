@@ -173,6 +173,8 @@ pub struct Commodity {
     pub buy_grade: i32,
     pub buy_limited_num: i32,
     pub sale_tag: i32,
+    /// TGOnlineShopData.SaleType and SaleSubType, as checked by bSuitInCommodity.
+    pub is_role_commodity: bool,
     pub on_sale_date: i32,
     pub recall_date: i32,
     pub stack_prop: bool,
@@ -315,6 +317,8 @@ impl Catalog {
                 buy_grade: ue3::int(&m, "nBuyGrade").unwrap_or(0),
                 buy_limited_num: ue3::int(&m, "nBuyLimitedNum").unwrap_or(0),
                 sale_tag: ue3::int(&m, "nSaleTag").unwrap_or(0),
+                // TGOnlineShopData.uc:874 Commodity_Role and :919 Commodity_Sub_Role.
+                is_role_commodity: ue3::int(&m, "nSaleType") == Some(3) && ue3::int(&m, "nSaleSubType") == Some(5),
                 on_sale_date: ue3::int(&m, "ItemOnSaleDate").unwrap_or(0),
                 recall_date: ue3::int(&m, "ItemRecallDate").unwrap_or(0),
                 stack_prop: ue3::boolean(&m, "bStackProp").unwrap_or(false),

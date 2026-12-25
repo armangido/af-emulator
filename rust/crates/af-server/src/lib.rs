@@ -420,8 +420,14 @@ impl ZoneService {
             })
             .collect();
         let new_props: Vec<Prop> = out.bought.iter().flat_map(|b| b.props.iter().cloned()).collect();
-        let mut frames = vec![res.frame()?];
-        frames.extend(self.update_frames(s, update_reason::BUY, update_op::ADD, &new_props, out.cost)?);
+        // TGOnlineShopData.OnBuyComplete -> IsEquipCommodity (1892, 2207-2224)
+        // saves the role GID before showing OK. A506 supplies IDs (TGame 0x2313a79),
+        // but GetSinglePropInfo reads the map populated by A00A ADD (0x23f4987).
+        let role_prompt = req.buy_type == ids::EBUY_MYSELF_SINGLE
+            && matches!(out.bought.as_slice(), [line] if self.catalog.commodity(line.commodity_id).is_some_and(|c| c.is_role_commodity));
+        let mut frames = self.update_frames(s, update_reason::BUY, update_op::ADD, &new_props, out.cost)?;
+        let reply_at = if role_prompt { frames.len() } else { 0 };
+        frames.insert(reply_at, res.frame()?);
         frames.extend(self.moneyflow_frames(s, &out.moneyflow)?);
         frames.extend(self.storage_achievement(&s.state)?);
         frames.extend(self.spending_achievements(s.state.uin)?);
