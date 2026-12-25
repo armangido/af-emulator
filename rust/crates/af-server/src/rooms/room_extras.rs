@@ -10,11 +10,13 @@
 //! * The same result/order conventions apply to A11E in rooms.rs. Seat moves use
 //!   the first free seat, preserve readiness and leave a repeated selection alone.
 //!   Reject invalid and in-match moves and mismatched list UINs with ZONE_ERR_FAIL.
-//! * Search in room ID order on this zone's single channel. Match positive IDs,
+//! * Search all local channels in room ID order. Match positive IDs,
 //!   requested option bits and vacant fighter counts. Waiting rooms allow entry.
 //!   Quick game requires an open fighter seat and skips restricted/ending rooms.
 //!   No ping ranking, cross-zone routing or progression checks. Empty lists succeed.
-//!   Use the session UIN, configured IP, local channel 1/1 and default data on
+//!   Apply A12E admission to quick candidates without reserving a slot. Derive
+//!   lock, active and full bits from the room; preserve the host's observer flag.
+//!   Use the session UIN, configured IP, local flag 1 and default data on
 //!   quick misses. The TDR names ZONE_NO_SELECTED_ROOM_FOUND. The native client
 //!   checks only for success and does not single out that particular failure.
 //! * A407 omitted. GfxMovie_Chat.CheckSpeakerNum establishes a purchase offer,
@@ -27,7 +29,7 @@ use af_proto::room::{MatchSettings, NtfChangeMatchRoomCamp, player, room_err};
 use af_proto::room_extras::*;
 use af_tdr::frame::{AppFrame, ClientFrame};
 
-use super::Room;
+use super::{Room, main_for_sub};
 use crate::lobby::Client;
 use crate::{Result, ZoneError, ZoneService, decode};
 
@@ -108,8 +110,15 @@ impl ZoneService {
                         ZN2C_ResSelectedRoomList { result: err::ZONE_FAIL, uin: u64::from(uin), ..Default::default() }.frame()?,
                     ]);
                 }
-                let room_list: Vec<_> =
-                    self.rooms.rooms.values().filter(|room| room.matches_rule(&r.rule)).take(15).map(|room| self.selected(room)).collect();
+                let mains = self.cfg.main_channels();
+                let room_list: Vec<_> = self
+                    .rooms
+                    .rooms
+                    .values()
+                    .filter(|room| room.matches_rule(&r.rule))
+                    .filter_map(|room| main_for_sub(&mains, room.sub_channel).map(|m| self.selected(room, m.id)))
+                    .take(15)
+                    .collect();
                 Ok(vec![
                     ZN2C_ResSelectedRoomList { result: err::ZONE_SUCC, uin: u64::from(uin), room_count: room_list.len() as i16, room_list }
                         .frame()?,
@@ -120,13 +129,22 @@ impl ZoneService {
                 // OnReponseAllChannelQuickGame switches channel or sends A103 itself.
                 // TGame.exe 0x14c8c10 takes the create-room path on any non-success.
                 let r: C2ZN_ReqSelectedRoomQuickly = decode(body)?;
-                let candidate =
-                    if self.rooms.room_of(uin).is_none() { self.rooms.rooms.values().find(|room| room.quick_candidate(&r)) } else { None };
+                let mut candidate = None;
+                if self.rooms.room_of(uin).is_none() {
+                    let mains = self.cfg.main_channels();
+                    for room in self.rooms.rooms.values().filter(|room| room.quick_candidate(&r)) {
+                        let Some(main) = main_for_sub(&mains, room.sub_channel) else { continue };
+                        if self.channel_admission(uin, main, room.sub_channel)? == err::ZONE_SUCC {
+                            candidate = Some(self.selected(room, main.id));
+                            break;
+                        }
+                    }
+                }
                 Ok(vec![
                     ZN2C_ResSelectedRoomQuickly {
                         result: if candidate.is_some() { err::ZONE_SUCC } else { result::NO_SELECTED_ROOM_FOUND },
                         uin: u64::from(uin),
-                        room_info: candidate.map(|room| self.selected(room)).unwrap_or_default(),
+                        room_info: candidate.unwrap_or_default(),
                     }
                     .frame()?,
                 ])
@@ -166,13 +184,15 @@ impl ZoneService {
     }
 
     // TGame.exe 0x14c8c79 copies zone, local flag, channel pair and room ID.
-    // TGOnlineChannelController.EnterRoomByIndex_FindRoomList uses that same route.
-    fn selected(&self, room: &Room) -> SelectedRoomInfo {
+    // A391 (0x1520930) tests IsInLocalZone > 0 and looks up the main ID
+    // in A358. TGOnlineChannelController.EnterRoomByChannelAndRoomId uses
+    // the sub ID and endpoint to choose a local switch or remote transfer.
+    fn selected(&self, room: &Room, main: u16) -> SelectedRoomInfo {
         SelectedRoomInfo {
             zone_ip: wire_ip(self.cfg.server.host) as i32,
             is_in_local_zone: 1,
-            main_channel_id: 1,
-            sub_channel_id: 1,
+            main_channel_id: u32::from(main),
+            sub_channel_id: room.sub_channel,
             room_info: room.basic(),
         }
     }
@@ -192,11 +212,14 @@ impl Room {
     }
 
     fn list_flags(&self) -> u32 {
-        let mut flags = self.settings.flags;
+        // BasicMatchRoomInfo has no separate flag field. A102 (0x152230e)
+        // and A391 (0x15206b2) read MatchSettings.Flags at Name+0x8a.
+        // GfxMovie_CreateRoom.CreateRoom sets RF_SPECULATABLE independently
+        // of the observer count. ShowRoomList displays that option verbatim.
+        let mut flags = self.settings.flags & !(flag::INMATCH | flag::LOCKED | flag::FULL);
         if self.playing {
             flags |= flag::INMATCH;
-        }
-        if flags & flag::INMATCH == 0 {
+        } else {
             flags |= flag::HALF_JOINGAME;
         }
         if !self.password.is_empty() {
@@ -289,6 +312,223 @@ mod tests {
     fn list(z: &mut ZoneService, c: &mut Client) -> BasicMatchRoomInfo {
         let out = send(z, c, cmd::REQ_MATCHROOMLIST, &ReqMatchRoomList { room_count: 10, ..Default::default() });
         reply::<ResMatchRoomList>(&out).rooms.remove(0)
+    }
+
+    fn switch(z: &mut ZoneService, c: &mut Client, id: u32) {
+        let out = send(z, c, cmd::REQ_SWITCHLOCALCHANNEL, &ReqSwitchLocalChannel(id));
+        let answer = reply::<ResSwitchLocalChannel>(&out);
+        assert_eq!((answer.result, answer.sub_channel_id), (err::ZONE_SUCC, id));
+    }
+
+    #[test]
+    fn detailed_directory_expands_global_ids_and_updates_main_populations() {
+        use af_proto::channel::*;
+        let mut z = svc(r#"
+            [[channels]]
+            name = "Normal"
+            sub_capacity = 9
+            sub_channels = ["Arena 7", "Arena 8", "Final"]
+            [[channels]]
+            name = "Clans"
+            type = "clan"
+            sub_channels = ["Clan 01", "Clan 02"]
+        "#);
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut b = player(&mut z, 10002, "Ben");
+        switch(&mut z, &mut a, 2);
+        switch(&mut z, &mut b, 3);
+        let get = |z: &mut ZoneService, c: &mut Client| {
+            let out = request(z, c, &C2ZN_ReqDetailedMainChnlList::default());
+            assert_eq!(cmds(&out), [0xa358]);
+            reply::<ZN2C_ResDetailedMainChnlList>(&out)
+        };
+        let res = get(&mut z, &mut a);
+        assert_eq!((res.result, res.main_chnl_count), (err::ZONE_SUCC, 2));
+        let mains = &res.detailed_main_chnl_array;
+        let m = &mains[0];
+        assert_eq!((m.main_chnl_id, m.main_chnl_name.as_str(), m.main_chnl_type), (1, "Normal", 2));
+        assert_eq!((m.player_num, m.player_capacity, m.zone_count), (2, 27, 2));
+        assert_eq!((mains[1].main_chnl_id, mains[1].main_chnl_type, mains[1].player_num), (2, 4, 0));
+        let mut expanded = Vec::new();
+        for main in mains {
+            for r in &main.m_chnl_zone_info {
+                assert_eq!((r.ipv4, r.port), (wire_ip(z.cfg.server.host), z.cfg.network.zone_port));
+                for i in 0..r.channel_count {
+                    expanded.push((r.start_channel_id + u32::from(i), format!("{}{}", r.channel_prefix_name, r.index_start_from + i)));
+                }
+            }
+        }
+        assert_eq!(
+            expanded,
+            [(1, "Arena 7"), (2, "Arena 8"), (3, "Final 3"), (4, "Clan 01"), (5, "Clan 02")].map(|(i, s)| (i, s.to_owned()))
+        );
+        z.on_disconnect(b.uin);
+        assert_eq!(get(&mut z, &mut a).detailed_main_chnl_array[0].player_num, 1);
+    }
+
+    #[test]
+    fn single_zone_refuses_a_second_connection_and_cancel_is_idempotent() {
+        use af_proto::channel::*;
+        let mut z = svc("");
+        let mut a = player(&mut z, 10001, "Ana");
+        switch(&mut z, &mut a, 2);
+        let id = create(&mut z, &mut a);
+        for msg in [C2ZN_ReqSwitchZone::default(), C2ZN_ReqSwitchZone { main_channel_id: 1, sub_channel_id: 1 }] {
+            let out = request(&mut z, &mut a, &msg);
+            assert_eq!(cmds(&out), [0xa131]);
+            assert_eq!(reply::<ZN2C_ResSwitchZone>(&out).result, err::ZONE_FAIL);
+        }
+        for _ in 0..2 {
+            let out = request(&mut z, &mut a, &C2ZN_ReqCancelSwitchZone::default());
+            assert_eq!(cmds(&out), [0xa138]);
+            assert_eq!(reply::<ZN2C_ResCancelSwitchZone>(&out).result, err::ZONE_SUCC);
+        }
+        assert_eq!((z.player_channel(a.uin), z.rooms.room_of(a.uin).unwrap().id), (2, id));
+    }
+
+    #[test]
+    fn periodic_client_notifications_are_one_way() {
+        use af_proto::channel::*;
+        let mut z = svc("");
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut b = player(&mut z, 10002, "Ben");
+        let id = create(&mut z, &mut a);
+        enter(&mut z, &mut b, id, "");
+        z.rooms.take_outbox(a.uin);
+        let frames = [
+            C2ZN_NtfAntibotMsg { buffer_len: 2, buffer: vec![1, 2], ..Default::default() }.frame().unwrap(),
+            C2ZN_NtfClientStat::default().frame().unwrap(),
+            C2ZN_NtfUIPanel { is_in_setting_panel: 1 }.frame().unwrap(),
+        ];
+        assert_eq!(cmds(&frames), [0xff02, 0xff03, 0xff20]);
+        for frame in frames {
+            assert!(z.handle_client(&mut a, &ClientFrame { seq: 1, frame }).unwrap().is_empty());
+        }
+        assert!(z.rooms.take_outbox(a.uin).is_empty());
+        assert!(z.rooms.take_outbox(b.uin).is_empty());
+    }
+
+    #[test]
+    fn find_and_quick_use_the_actual_channel_pair_and_direct_entry_moves_only_on_success() {
+        let mut z = svc(r#"
+            [[channels]]
+            name = "West"
+            sub_capacity = 1
+            sub_channels = ["West 1", "West 2"]
+            [[channels]]
+            name = "East"
+            sub_capacity = 2
+            sub_channels = ["East 1", "East 2"]
+        "#);
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut b = player(&mut z, 10002, "Ben");
+        let mut c = player(&mut z, 10003, "Cy");
+        switch(&mut z, &mut a, 2);
+        switch(&mut z, &mut b, 4);
+        switch(&mut z, &mut c, 1);
+        let west = create(&mut z, &mut a);
+        let east = create(&mut z, &mut b);
+        let find = C2ZN_ReqSelectedRoomList { uin: u64::from(c.uin), ..Default::default() };
+        let rows = reply::<ZN2C_ResSelectedRoomList>(&request(&mut z, &mut c, &find)).room_list;
+        let routes: Vec<_> = rows.iter().map(|r| (r.main_channel_id, r.sub_channel_id, r.room_info.id)).collect();
+        assert_eq!(routes, [(1, 2, west), (2, 4, east)]);
+        for r in &rows {
+            assert_eq!((r.is_in_local_zone, r.zone_ip), (1, wire_ip(z.cfg.server.host) as i32));
+        }
+        let quick = C2ZN_ReqSelectedRoomQuickly { mode_id: 2, map_id: 22, ..Default::default() };
+        let offer = reply::<ZN2C_ResSelectedRoomQuickly>(&request(&mut z, &mut c, &quick));
+        assert_eq!(offer.room_info, rows[1], "the first sub-channel with a room is full");
+        assert_eq!(z.player_channel(c.uin), 1);
+        let denied = send(&mut z, &mut c, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: west, ..Default::default() });
+        assert_eq!(reply::<ResEnterMatchRoom>(&denied).result, room_err::CHANNEL_FULL);
+        assert_eq!(z.player_channel(c.uin), 1);
+        assert_eq!(enter(&mut z, &mut c, east, "").sub_channel_id, 4);
+        assert_eq!((z.player_channel(c.uin), z.channel_players(1), z.channel_players(4)), (4, 0, 2));
+        assert_eq!(list(&mut z, &mut c).id, east);
+    }
+
+    #[test]
+    fn quick_and_direct_entry_honor_clan_membership() {
+        let mut z = svc(r#"
+            [[channels]]
+            sub_channels = ["Open 1"]
+            [[channels]]
+            type = "clan"
+            sub_channels = ["Clan 1"]
+        "#);
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut b = player(&mut z, 10002, "Ben");
+        let clan = af_store::Clan { captain_uin: a.uin, name: "Hosts".into(), max_members: 2, ..Default::default() };
+        let clan_id = z.store.create_clan(&clan, 1).unwrap().unwrap();
+        switch(&mut z, &mut a, 2);
+        let id = create(&mut z, &mut a);
+        let quick = C2ZN_ReqSelectedRoomQuickly { mode_id: 2, map_id: 22, ..Default::default() };
+        let offer = reply::<ZN2C_ResSelectedRoomQuickly>(&request(&mut z, &mut b, &quick));
+        assert_eq!(offer.result, result::NO_SELECTED_ROOM_FOUND);
+        let denied = send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, ..Default::default() });
+        assert_eq!(reply::<ResEnterMatchRoom>(&denied).result, room_err::CHANNEL_NOT_JOIN_CLAN);
+        assert!(z.rooms.room_of(b.uin).is_none());
+        assert!(z.store.add_clan_member(clan_id, b.uin, 0, 0).unwrap());
+        let offer = reply::<ZN2C_ResSelectedRoomQuickly>(&request(&mut z, &mut b, &quick));
+        assert_eq!(offer.room_info.room_info.id, id);
+        assert_eq!(enter(&mut z, &mut b, id, "").sub_channel_id, 2);
+    }
+
+    #[test]
+    fn independent_polls_replace_counts_flags_and_closed_rooms_without_pushes() {
+        let mut z = svc("");
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut b = player(&mut z, 10002, "Ben");
+        let mut viewer = player(&mut z, 10003, "Cy");
+        let poll = |z: &mut ZoneService, c: &mut Client| {
+            let out = send(z, c, cmd::REQ_MATCHROOMLIST, &ReqMatchRoomList { room_count: 20, ..Default::default() });
+            assert_eq!(cmds(&out), [0xa102]);
+            let res = reply::<ResMatchRoomList>(&out);
+            assert_eq!((res.result, res.flags), (err::ZONE_SUCC, ROOM_LIST_FIRST | ROOM_LIST_LAST));
+            res.rooms
+        };
+        let create = ReqCreateMatchRoom {
+            password: "pw".into(),
+            fighter_capacity: 1,
+            observer_capacity: 1,
+            settings: MatchSettings { flags: flag::SPECULATABLE | flag::INMATCH | flag::FULL, ..Default::default() },
+            ..Default::default()
+        };
+        let out = send(&mut z, &mut a, cmd::REQ_CREATEMATCHROOM, &create);
+        let host = reply::<ResEnterMatchRoom>(&out[1..]);
+        let row = poll(&mut z, &mut viewer).remove(0);
+        let waiting = flag::LOCKED | flag::HALF_JOINGAME | flag::SPECULATABLE;
+        assert_eq!((row.fighter_count, row.observer_count, row.settings.flags), (1, 0, waiting));
+        assert_eq!(host.room.settings, row.settings);
+        let guest = enter(&mut z, &mut b, row.id, "pw");
+        let full = poll(&mut z, &mut viewer).remove(0);
+        assert_eq!(guest.settings, full.settings);
+        assert_eq!((full.fighter_count, full.observer_count, full.settings.flags), (1, 1, waiting | flag::FULL));
+        send(&mut z, &mut b, cmd::REQ_LEAVEMATCHROOM, &ReqLeaveMatchRoom(0));
+        assert_eq!(poll(&mut z, &mut viewer), [row]);
+        send(&mut z, &mut a, cmd::REQ_LEAVEMATCHROOM, &ReqLeaveMatchRoom(0));
+        assert!(poll(&mut z, &mut viewer).is_empty());
+        assert!(z.rooms.take_outbox(viewer.uin).is_empty());
+    }
+
+    #[test]
+    fn playing_and_waiting_snapshots_keep_options_but_replace_stale_state() {
+        let mut z = svc("[dedicated_server]\nenabled = true\nhost = \"127.0.0.1\"\nport = 7790\n");
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut viewer = player(&mut z, 10002, "Ben");
+        create(&mut z, &mut a);
+        let change = ReqSetMatchSettings(MatchSettings { flags: flag::LOCKED | flag::HALFWAYJOIN, ..Default::default() });
+        send(&mut z, &mut a, cmd::REQ_SETMATCHSETTINGS, &change);
+        assert_eq!(list(&mut z, &mut viewer).settings.flags, flag::HALFWAYJOIN | flag::HALF_JOINGAME);
+        send(&mut z, &mut a, cmd::REQ_STARTMATCH, &ReqSetInMatch(0));
+        let playing = list(&mut z, &mut viewer);
+        assert_eq!(playing.settings.flags, flag::HALFWAYJOIN | flag::INMATCH);
+        let find = C2ZN_ReqSelectedRoomList { uin: 10002, rule: SelectRule { is_ignore_game_state: 1, ..Default::default() } };
+        assert_eq!(reply::<ZN2C_ResSelectedRoomList>(&request(&mut z, &mut viewer, &find)).room_list[0].room_info, playing);
+        send(&mut z, &mut a, cmd::REQ_SETINMATCH, &ReqSetInMatch(0));
+        assert_eq!(list(&mut z, &mut viewer).settings.flags, flag::HALFWAYJOIN | flag::HALF_JOINGAME);
+        z.on_disconnect(a.uin);
+        assert!(reply::<ZN2C_ResSelectedRoomList>(&request(&mut z, &mut viewer, &find)).room_list.is_empty());
     }
 
     #[test]

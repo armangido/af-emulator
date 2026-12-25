@@ -18,6 +18,7 @@ pub mod flag {
     pub const FULL: u32 = 0x2;
     pub const LOCKED: u32 = 0x4;
     pub const HALFWAYJOIN: u32 = 0x8;
+    pub const SPECULATABLE: u32 = 0x20;
     pub const NEARLYGAMEOVER: u32 = 0x40;
     pub const HALF_JOINGAME: u32 = 0x4000;
     pub const ADVANCEDHERO_ENABLED: u32 = 0x40000;
@@ -45,6 +46,7 @@ pub const ROOM_EXTRAS_ENUM_MACROS: &[(&str, i32)] = &[
     ("EMatchRoomFlag_Full", flag::FULL as i32),
     ("EMatchRoomFlag_Locked", flag::LOCKED as i32),
     ("EMatchRoomFlag_HalfwayJoin", flag::HALFWAYJOIN as i32),
+    ("EMatchRoomFlag_Speculatable", flag::SPECULATABLE as i32),
     ("EMatchRoomFlag_NearlygameOver", flag::NEARLYGAMEOVER as i32),
     ("EMatchRoomFlag_Half_JoinGame", flag::HALF_JOINGAME as i32),
     ("EMatchRoomFlag_AdvancedHero_Enabled", flag::ADVANCEDHERO_ENABLED as i32),

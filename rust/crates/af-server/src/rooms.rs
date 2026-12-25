@@ -6,6 +6,8 @@
 //!   ignored by the creator);
 //! * first-free ordering inside each camp, observer placement and rounding odd capacities
 //!   towards camp 1. The two banks of 16 are from PH's CheckCampPlayerCount.
+//! * Direct cross-channel room entry uses A12E admission rules, transferring
+//!   membership only when a seat is available. See GfxMovie_QuickGame.
 //! * `ZN2C_NtfSetReady.ReadyState` carries the `EPlayerState_*` value.
 
 pub(crate) mod room_extras;
@@ -151,7 +153,9 @@ impl Room {
             qq_talk_room_id: 0,
             sub_channel_id: self.sub_channel,
             name: self.name.clone(),
-            settings: self.settings.clone(),
+            // A105 installs SubChannelId (0x15439cb) and MatchSettings.Flags
+            // (0x153d715). GfxMovie_MultiPlayerRoom.SetRoomInfoShow reads LOCKED.
+            settings: self.list_settings(),
             fighter_capacity: self.fighter_capacity,
             observer_capacity: self.observer_capacity,
             fighter_count: self.fighters(),
@@ -297,6 +301,10 @@ impl Rooms {
     }
 }
 
+fn main_for_sub(mains: &[af_config::MainChannel], sub: u32) -> Option<&af_config::MainChannel> {
+    mains.iter().find(|m| m.subs.iter().any(|s| s.0 == sub))
+}
+
 impl ZoneService {
     /// Where clients connect for a match, from `[dedicated_server]`. `None` when it is off or
     /// its key file cannot be read.
@@ -392,9 +400,7 @@ impl ZoneService {
     /// GfxMovie_ChanelRoomList.OnResponseSwitchChannel). The client checks the rank ranges of
     /// rookie/master/expert channels itself (`OnCheckPlayerEnterMainChannel`) with its own table,
     /// so the server does not repeat that check.
-    fn switch_channel(&mut self, uin: u32, sub: u32) -> Result<u16> {
-        let mains = self.cfg.main_channels();
-        let Some(main) = mains.iter().find(|m| m.subs.iter().any(|s| s.0 == sub)) else { return Ok(room_err::CHANNEL_BADID) };
+    fn channel_admission(&self, uin: u32, main: &af_config::MainChannel, sub: u32) -> Result<u16> {
         if self.channel_of.get(&uin) == Some(&sub) {
             return Ok(err::ZONE_SUCC);
         }
@@ -404,8 +410,17 @@ impl ZoneService {
         if main.kind == af_config::MainChannelType::Clan && self.store.clan_of(uin)?.is_none() {
             return Ok(room_err::CHANNEL_NOT_JOIN_CLAN);
         }
-        self.channel_of.insert(uin, sub);
         Ok(err::ZONE_SUCC)
+    }
+
+    fn switch_channel(&mut self, uin: u32, sub: u32) -> Result<u16> {
+        let mains = self.cfg.main_channels();
+        let Some(main) = main_for_sub(&mains, sub) else { return Ok(room_err::CHANNEL_BADID) };
+        let result = self.channel_admission(uin, main, sub)?;
+        if result == err::ZONE_SUCC {
+            self.channel_of.insert(uin, sub);
+        }
+        Ok(result)
     }
 
     /// Drop a disconnected player from their room.
@@ -458,7 +473,8 @@ impl ZoneService {
                     .take(count)
                     .map(|room| room.basic())
                     .collect();
-                // One packet holds the whole answer, so it is both the first and the last.
+                // GfxMovie_ChanelRoomList.ReqRoomListByTimer polls every 4s. Even
+                // an empty snapshot must clear (0x152217d) and redraw (0x15226a9).
                 Ok(vec![ResMatchRoomList { result: err::ZONE_SUCC, flags: ROOM_LIST_FIRST | ROOM_LIST_LAST, rooms }.frame()?])
             }
             cmd::REQ_CREATEMATCHROOM => {
@@ -636,7 +652,18 @@ impl ZoneService {
             return Ok((Vec::new(), if p.is_empty() { room_err::ROOM_NEED_PWD } else { room_err::ROOM_PWD_ERROR }, None));
         }
         let Some(seat) = room.free_seat() else { return Ok((Vec::new(), room_err::CHANNEL_ROOM_FULL, None)) };
+        // GfxMovie_QuickGame.QuickGameNeedChangeChannel tests *equality*.
+        // A different local sub-channel can go directly to A103. Recheck
+        // capacity and clan access before leaving the old room.
+        let sub = room.sub_channel;
+        let mains = self.cfg.main_channels();
+        let Some(main) = main_for_sub(&mains, sub) else { return Ok((Vec::new(), room_err::CHANNEL_BADID, None)) };
+        let result = self.channel_admission(uin, main, sub)?;
+        if result != err::ZONE_SUCC {
+            return Ok((Vec::new(), result, None));
+        }
         let out = self.leave_first(uin)?;
+        self.channel_of.insert(uin, sub);
         let room = self.rooms.rooms.get_mut(&id).expect("room checked above");
         let member = Member { uin, nickname, seat, state: player::STATE_UNREADY };
         let ntf = NtfEnterMatchRoom(room.player_info(&member)).frame()?;
