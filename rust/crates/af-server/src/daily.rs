@@ -163,8 +163,8 @@ impl ZoneService {
             C2ZN_ReqLotteryBuyBullet::CMD => return self.buy_bullets(c, decode(body)?),
             C2ZN_ReqLotteryExchange::CMD => return self.exchange_parts(c, decode(body)?),
             // GfxMovie_LotteryUI.OnFire / OnLotteryFireReturn decrements only for nonzero.
-            // NOT DERIVED: ChanceRate does not specify the server's multi-hit
-            // algorithm or guaranteed vs additional prize selection.
+            // DefaultLotteryLibrary.ini LotteryInfoDatas D9 has no PH item.
+            // NOT DERIVED: hit count or PresentPosition selection from ChanceRate.
             C2ZN_ReqLotteryFire::CMD => {
                 decode::<C2ZN_ReqLotteryFire>(body)?;
                 ZN2C_ResLotteryFire::default().frame()?
@@ -175,14 +175,17 @@ impl ZoneService {
                 ZN2C_ResLotteryMarquee::default().frame()?
             }
             // GfxMovie_AvatarRoom.OnConfrimExchangeProp / OnResExchangeProp.
-            // NOT DERIVED: no mapping from GID to awarded contents.
+            // TGItemLibrary.int Description100359..61 advertises names.
+            // NOT DERIVED: exact grant IDs, quantities and periods.
             C2ZN_ReqPropExchange::CMD => {
                 decode::<C2ZN_ReqPropExchange>(body)?;
                 ZN2C_ResPropExchange { result: err::ZONE_FAIL }.frame()?
             }
             C2ZN_ReqRewardCardExchange::CMD => return self.exchange_cards(c, decode(body)?),
             // GfxMovie_AvatarRoom.OnResExchangeChest checks EXCHANGE_ERR_SUCC.
-            // NOT DERIVED: fortune key payout table.
+            // DefaultPVECryptWeaponBox.ini lists preview rates for 100501.
+            // TGame 0x14bbdf4 requests one key. NOT DERIVED: EncryptionBoxPanel.t3
+            // luck bonus or ExchangeChestSuccWithExp duplicate skill conversion.
             C2ZN_ReqFortuneExchange::CMD => {
                 decode::<C2ZN_ReqFortuneExchange>(body)?;
                 ZN2C_ResFortuneExchange {
