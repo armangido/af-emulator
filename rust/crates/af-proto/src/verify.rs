@@ -32,6 +32,7 @@ const ZONE_SPECS: &[&[Spec]] = &[
     crate::friend::FRIEND_SPECS,
     crate::mission::MISSION_SPECS,
     crate::match_results::MATCH_RESULTS_SPECS,
+    crate::records::RECORDS_SPECS,
     MAIL_SPECS,
     crate::achievement::ACHIEVEMENT_SPECS,
 ];
@@ -52,6 +53,8 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
     crate::mission::MISSION_MACROS,
     crate::mission::MISSION_ENUM_MACROS,
     crate::match_results::MATCH_RESULTS_MACROS,
+    crate::records::RECORDS_MACROS,
+    crate::records::TRAINING_MACROS,
     MAIL_MACROS,
     MAIL_ENUM_MACROS,
     crate::achievement::ACHIEVEMENT_MACROS,

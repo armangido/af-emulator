@@ -12,7 +12,7 @@ query and TGame's zone list) and ZONE (65006). A client logs in, creates its cha
 first time, gets its profile, inventory and wallet, and then reaches the inventory and shop
 handlers. A TGame restart within the session lifetime reconnects without logging in again.
 Accounts and sessions use the Python server's tables, so the two servers can share a database.
-See the sections below for rooms, matches, friends and clans.
+The sections below describe rooms, matches, records, missions, achievements, friends and clans.
 
 ## Source of truth
 
@@ -212,10 +212,24 @@ return to the waiting room (A122). A failed load updates the seat with A119. The
 infers the notification order and releases the room's join tickets after its last
 active seat leaves. `match_results.rs` cites the client functions for each message.
 
-Normal settlement needs the stock Linux server's result feed. `TGGame.EndGame` calls
-`TGOnlineDS.SendGameOverReport`, and the client scoreboard receives A11B. The Linux
-report connection and reward formulas are unverified. Scoreboard settlement, player
-statistics, and XP and GP changes are pending.
+For regular multiplayer, `TGGame.EndGame` calls `TGOnlineDS.SendGameOverReport`.
+A11B travels from the zone to the scoreboard. The dedicated-server report transport
+and reward formulas remain unverified. The zone does not accept client scoreboards,
+emit A11B, accumulate multiplayer stats or award XP or GP.
+
+## Player records and training
+
+The 15 queries in A123–A12C and A14D–A160 read generated PH record snapshots from
+`rs_player_records`. Missing records have zero counters. The viewer can query other
+players for PVP, PVE, PVM, CTM, TTM, BIO, BIO2 and MDM. Personal match data (PL)
+follows the profile visibility check for friends and teammates. The zone infers
+self-only access for CL, daily, PVE times, PPZ, PZ2 and SV3, and prefers the UIN
+over a stale name. Daily rollover and privacy-setting changes remain pending.
+
+Training completion (A369) saves a mode once in `rs_local_match` and returns A36A
+with zero GP. The zone infers that A368 should restore completed modes on profile
+publish. A005 uses stored XP and the thresholds in `DefaultRankData.ini` when
+available. The minimum rank is 1. See `af-server/src/records.rs` for client traces.
 
 ## Clans
 
@@ -280,22 +294,6 @@ and game-specific chat channels remain outside this implementation.
 
 `crates/af-server/src/web.rs` serves a registration page (`/register`) and an admin panel (`/admin`) next to the game listeners, configured in `[web]`. Registration uses the same account rules and verifiers as `account-create` and stores the visitor's address; the admin panel lists the server's state and accounts and can create accounts, set passwords and disable or enable logins (the `status` column the AUTH check already reads). Per player it edits the wallet, adds Mall commodities to storage (`af_game::shop::build_commodity_props`, as a purchase does), removes items (`Inventory::remove_tree`, as drop and expiry do) and sends operator gifts; wallet and item edits are refused while the UIN is in `ZoneService::online`, since the connection's own `PlayerState` is saved over the database. Operator gifts are rows in `rs_mail_purchase`/`rs_mail_gift` with the receiver as payer (the table needs a real profile) and the chosen sender name as `payer_nickname`, so they arrive through the existing A007 gift list and A008 claim; they are pushed at once to an online receiver. That the client shows such a gift as received from that name follows from `UpdateGiftList` reading `PayerNickName` and `Type`, not from a live test. Every panel change and registration goes to `rs_admin_log` (`af-store/src/admin.rs`) with what is needed to undo it; undo refuses when the current state no longer matches what was logged. `registration_access` and `admin_access` (`local`, `lan`, `any`) are checked against each visitor's address; both default to `local`. The admin panel stays off without a password, uses an HttpOnly SameSite=Strict cookie and a per-session form token, and locks an address out after 5 wrong passwords. Plain HTTP with std only, no extra dependencies.
 
-## Missions and daily tasks
-
-The zone loads open tasks from `TGame/Data/S_ResourceMission.bin` and rank thresholds from
-`DefaultRankData.ini`. D001–D013 cover offers, progress, acceptance, view state, timers,
-drop and commit. D020 and D008 cannot grant client-reported progress in this PH catalog.
-D014–D019 have rejection or notification handling only. No survey or QT task is open.
-A fresh account has no eligible task until rank 2 without a net café entitlement.
-
-`rs_missions` and `rs_mission_finishes` retain progress and completion counts. GP/MP
-credits commit with the claim and publish the shop wallet and Consumer List frames.
-The per-player random draw, weekly anchor, failed-only drop and notification order are
-inferred. Daily cycles roll over at 00:00 UTC. Online time works for missions 37–39.
-Match qualification and clan prestige are pending. Settlement can call
-`ZoneService::record_match_progress` with the owned GID, exact catalog goal and verified
-cumulative total. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
-
 ## Achievements and player cards
 
 C001–C012 cover category progress, earned cards, new completions, card edits, score,
@@ -316,6 +314,22 @@ The current-stage encoding, timestamp units, rejection codes, C010 audience and
 C012-before-A00A order are inferred. The movie disables claims after any award bit
 is set. There is no monthly reset or activity-day eligibility rule yet. See
 `crates/af-server/src/achievements.rs` for the script references.
+
+## Missions and daily tasks
+
+The zone loads open tasks from `TGame/Data/S_ResourceMission.bin` and rank thresholds from
+`DefaultRankData.ini`. D001–D013 cover offers, progress, acceptance, view state, timers,
+drop and commit. D020 and D008 cannot grant client-reported progress in this PH catalog.
+D014–D019 have rejection or notification handling only. No survey or QT task is open.
+A fresh account has no eligible task until rank 2 without a net café entitlement.
+
+`rs_missions` and `rs_mission_finishes` retain progress and completion counts. GP/MP
+credits commit with the claim and publish the shop wallet and Consumer List frames.
+The per-player random draw, weekly anchor, failed-only drop and notification order are
+inferred. Daily cycles roll over at 00:00 UTC. Online time works for missions 37–39.
+Match qualification and clan prestige are pending. Settlement can call
+`ZoneService::record_match_progress` with the owned GID, exact catalog goal and verified
+cumulative total. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
 
 ## Next milestones
 

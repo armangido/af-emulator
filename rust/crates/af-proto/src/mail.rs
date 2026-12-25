@@ -3,8 +3,7 @@
 //! ten fixed wire entries and Count is the number of meaningful entries.
 #![allow(non_camel_case_types, clippy::all)]
 
-use crate::friend::count_of;
-use crate::{FieldSpec, Message, Spec, TdrStruct};
+use crate::{FieldSpec, Message, Spec, TdrStruct, count_of};
 use af_tdr::metalib::ty::*;
 use af_tdr::{Reader, Result, TdrDateTime, TdrError, Writer};
 

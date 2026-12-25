@@ -26,7 +26,7 @@ RawCommodityDatas=(nCommodityID=200002, sItemName=\"AK47-R\", sCommodityType=\"M
 
 const NOW: i64 = 1_797_987_082;
 
-fn service() -> ZoneService {
+pub(crate) fn service() -> ZoneService {
     let cfg = ServerToml::parse("[game]\nverify_protocol = \"off\"\n").unwrap();
     let catalog = af_catalog::Catalog::from_plaintext(ITEMS, COMMS).unwrap();
     let mut svc = ZoneService::new(cfg, catalog, Store::in_memory().unwrap());

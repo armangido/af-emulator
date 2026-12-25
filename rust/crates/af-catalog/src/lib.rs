@@ -10,8 +10,8 @@
 //! only ASCII structure is parsed, which is safe because GBK trail bytes never collide with
 //! `"`, `,`, `(` or `)`.
 
-pub mod mission;
 pub mod achievement;
+pub mod mission;
 pub mod ue3;
 
 use aes::Aes128;
@@ -134,14 +134,15 @@ impl Commodity {
 
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
-    pub missions: mission::Missions,
     pub achievements: achievement::Achievements,
+    pub missions: mission::Missions,
     pub items: BTreeMap<i32, Item>,
     pub commodities: BTreeMap<i32, Commodity>,
+    rank_thresholds: Vec<i32>,
 }
 
 impl Catalog {
-    /// Load the item, commodity and achievement libraries from `<game>/TGame/Config`.
+    /// Load the item, commodity, achievement, rank and mission data from `<game>/TGame/Config`.
     pub fn load_dir(dir: &Path) -> Result<Self, CatalogError> {
         let read = |name: &str| {
             let p = dir.join(name);
@@ -150,14 +151,48 @@ impl Catalog {
         let items = decrypt(&read("DefaultItemLibrary.ini")?, "DefaultItemLibrary.ini")?;
         let comms = decrypt(&read("DefaultCommodityLibrary.ini")?, "DefaultCommodityLibrary.ini")?;
         let mut catalog = Self::from_plaintext(&items, &comms)?;
-        let ranks = decrypt(&read("DefaultRankData.ini")?, "DefaultRankData.ini")?;
-        catalog.missions = mission::Missions::parse(&read("../Data/S_ResourceMission.bin")?, &ranks)?;
         let system = achievement::SYSTEM;
         let awards = achievement::AWARDS;
         catalog.achievements = achievement::Achievements::parse(
             &decrypt(&read(system)?, system)?, &decrypt(&read(awards)?, awards)?, &catalog,
         )?;
+        let ranks = decrypt(&read("DefaultRankData.ini")?, "DefaultRankData.ini")?;
+        catalog.load_ranks(&ranks)?;
+        catalog.missions = mission::Missions::parse(&read("../Data/S_ResourceMission.bin")?, &ranks)?;
         Ok(catalog)
+    }
+
+    /// TGPlayerScoreData.RankDatas is indexed by Level, including a dummy row at 0.
+    pub fn load_ranks(&mut self, data: &[u8]) -> Result<(), CatalogError> {
+        const MAX_LEVEL: usize = 100; // TGPlayerScoreData.RANKLEVEL_MAX
+        let mut thresholds = Vec::with_capacity(MAX_LEVEL + 1);
+        let invalid = |row| CatalogError::Row {
+            file: "DefaultRankData.ini".into(),
+            row,
+            detail: "expected consecutive levels 0..=100 with nondecreasing ExpValue".into(),
+        };
+        for (index, row) in ue3::rows(data, b"RankDatas").enumerate() {
+            let fields = ue3::fields(row);
+            let xp = ue3::int(&fields, "ExpValue").ok_or_else(|| invalid(index))?;
+            if index > MAX_LEVEL || ue3::int(&fields, "Level") != Some(index as i32)
+                || xp < thresholds.last().copied().unwrap_or(0)
+            {
+                return Err(invalid(index));
+            }
+            thresholds.push(xp);
+        }
+        if thresholds.len() != MAX_LEVEL + 1 {
+            return Err(invalid(thresholds.len()));
+        }
+        self.rank_thresholds = thresholds;
+        Ok(())
+    }
+
+    /// TGame.exe TGPlayerScoreData.RankLevel (0x1592590, compare at 0x1592755)
+    /// searches [1,101) for the highest ExpValue <= XP. EachExpValue (0x15928b9)
+    /// reads the same field. GfxMovie_Scoreboard.ShowOwnerPlayer passes BaseEXP + GetEXP.
+    pub fn rank_level(&self, xp: i32) -> u32 {
+        self.rank_thresholds.partition_point(|&threshold| threshold <= xp).saturating_sub(1).max(1) as u32
     }
 
     pub fn from_plaintext(items: &[u8], commodities: &[u8]) -> Result<Self, CatalogError> {

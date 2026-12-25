@@ -13,6 +13,7 @@ pub mod lobby;
 pub mod mail;
 mod match_results;
 pub mod missions;
+mod records;
 pub mod net;
 pub mod rooms;
 pub mod tickets;
@@ -65,9 +66,9 @@ pub struct ZoneService {
     pub pending: friends::Pending,
     /// Connected players whose profile has published their mailbox.
     mail_ready: std::collections::HashSet<u32>,
-    mission_since: std::collections::HashMap<u32, i64>,
     /// The sub-channel each connected player last switched to (A12E).
     pub channel_of: std::collections::HashMap<u32, u32>,
+    mission_since: std::collections::HashMap<u32, i64>,
 }
 
 fn system_now() -> i64 {

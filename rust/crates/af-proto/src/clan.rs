@@ -8,7 +8,7 @@
 //! as defaults), a fixed array writes all of them.
 #![allow(non_camel_case_types, clippy::all)]
 
-use crate::{FieldSpec, Message, Spec, TdrStruct};
+use crate::{FieldSpec, Message, Spec, TdrStruct, count_of};
 use af_tdr::metalib::ty::*;
 use af_tdr::{Reader, Result, TdrDateTime, TdrError, Writer};
 
@@ -112,16 +112,6 @@ pub const CLAN_ENUM_MACROS: &[(&str, i32)] = &[
     ("MAX_CLAN_PLAYERS_COUNT", MAX_CLAN_PLAYERS_COUNT as i32),
     ("MAX_CLAN_PLAYERS_BATCHCOUNT", MAX_CLAN_PLAYERS_BATCHCOUNT as i32),
 ];
-
-/// A refer count as written: negative counts are refused, as are counts above the capacity.
-fn count_of(n: i64, field: &'static str, cap: usize) -> Result<usize> {
-    let n = usize::try_from(n).map_err(|_| TdrError::ArrayTooLong { field, count: 0, cap })?;
-    if n > cap {
-        return Err(TdrError::ArrayTooLong { field, count: n, cap });
-    }
-    Ok(n)
-}
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct C2ZN_ReqCreateClan {

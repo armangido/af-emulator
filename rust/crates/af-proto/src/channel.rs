@@ -1,7 +1,7 @@
 //! PH detailed channel directory, zone handoff and one-way lobby notifications.
 #![allow(non_camel_case_types, clippy::all)]
 
-use crate::friend::count_of;
+use crate::count_of;
 use crate::{FieldSpec, Message, Spec, TdrStruct};
 use af_tdr::metalib::ty::*;
 use af_tdr::{Reader, Result, TdrError, Writer};

@@ -152,7 +152,8 @@ impl ZoneService {
             month_point: w.mp.min(i32::MAX as u32) as i32,
             experience: s.state.experience,
             cur_role_gid: if with_role && s.state.current_role_gid != 0 { s.ids.to_wire(s.state.current_role_gid) } else { 0 },
-            level: 1,
+            // Inferred A005 Level mapping from TGPlayerScoreData.RankLevel.
+            level: self.catalog.rank_level(s.state.experience),
             last_login_time: TdrDateTime::default(),
             // TGOnlinePlayerData.EquipedAchiCardID, TGAchievementManager.GetAchiePoint
             // and GfxMovie_AchievementSystem.UpdateCurrentLiBagData (A005 mapping inferred).
@@ -183,6 +184,10 @@ impl ZoneService {
         // GfxMovie_LoginLobby.DelayCheckTaskAcceptable needs the board before auto-accept.
         // Its position after the mailbox and before zone hints is inferred.
         out.extend(self.mission_profile(s)?);
+        // Inferred timing for the completion list used by GfxMovie_NewGuide.CheckFinishData.
+        if let Some(frame) = self.local_match_info(c.uin)? {
+            out.push(frame);
+        }
         out.push(login::NtfZoneHints(0).frame()?);
         out.extend(notices);
         self.mail_ready.insert(s.state.uin);
@@ -369,12 +374,13 @@ impl ZoneService {
             lcmd::REQ_CLMATCHSEASONTIME => Ok(vec![login::ResClMatchSeasonTime::default().frame()?]),
             lcmd::REQ_DAILYNOTICERSC => Ok(vec![login::ResDailyNoticeRsc.frame()?]),
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
+            other if crate::records::RECORDS_HANDLED.contains(&other) => self.handle_record(c, req),
             other if crate::match_results::MATCH_RESULTS_HANDLED.contains(&other) => self.handle_match_results(c, req),
             other if crate::rooms::room_extras::ROOM_EXTRAS_HANDLED.contains(&other) => self.handle_room_extras(c, req),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
-            other if crate::missions::MISSION_HANDLED.contains(&other) => self.handle_mission(c, req),
             other if crate::achievements::ACHIEVEMENT_HANDLED.contains(&other) => self.handle_achievement(c, req),
+            other if crate::missions::MISSION_HANDLED.contains(&other) => self.handle_mission(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             other if crate::chat::CHAT_HANDLED.contains(&other) => self.handle_chat(c, req),
             other if crate::mail::MAIL_HANDLED.contains(&other) => self.handle_mail(c, req),

@@ -14,6 +14,7 @@ pub mod clan;
 pub mod friend;
 pub mod mail;
 pub mod mission;
+mod records;
 pub use clan::{Clan, ClanMember, ClanRequest};
 pub use friend::Contact;
 
@@ -127,6 +128,7 @@ impl Store {
         conn.execute_batch(mail::MAIL_SCHEMA)?;
         conn.execute_batch(admin::ADMIN_SCHEMA)?;
         conn.execute_batch(mission::SCHEMA)?;
+        conn.execute_batch(records::SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -338,6 +340,35 @@ mod tests {
         assert!(s.load_player(10002).unwrap().is_none());
         s.save_player(&st, &[], "test").unwrap();
         assert_eq!(s.load_player(10002).unwrap().unwrap(), st);
+    }
+
+    #[test]
+    fn records_survive_store_reopen_and_reject_corrupt_rows() {
+        use af_proto::records::ZN2C_ResPlayerPVETimes;
+        // A keeper holds this private test database across two independent Store connections.
+        let db = "file:af_store_records_test?mode=memory&cache=shared";
+        let _keeper = Connection::open(db).unwrap();
+        let player = state();
+        let uin = player.uin;
+        let mut times = ZN2C_ResPlayerPVETimes { sv_times: 5, ..Default::default() };
+        {
+            let mut s = Store::open(Path::new(db)).unwrap();
+            assert!(s.save_player_record(uin, &times).is_err());
+            s.save_player(&player, &[], "test").unwrap();
+            s.save_player_record(uin, &times).unwrap();
+            times.sv_times += 1;
+            s.save_player_record(uin, &times).unwrap();
+            assert!(s.finish_local_match(uin, 2).unwrap());
+        }
+        let s = Store::open(Path::new(db)).unwrap();
+        assert_eq!(s.player_record::<ZN2C_ResPlayerPVETimes>(uin).unwrap(), times);
+        assert_eq!(s.completed_local_modes(uin).unwrap(), vec![2]);
+        assert!(!s.finish_local_match(uin, 2).unwrap());
+        s.conn.execute("UPDATE rs_player_records SET body = x'01'", []).unwrap();
+        assert!(matches!(s.player_record::<ZN2C_ResPlayerPVETimes>(uin), Err(StoreError::Invalid(_))));
+        s.conn.execute("DELETE FROM player_profiles WHERE uin = ?", [uin]).unwrap();
+        assert_eq!(s.player_record::<ZN2C_ResPlayerPVETimes>(uin).unwrap(), ZN2C_ResPlayerPVETimes::default());
+        assert!(s.completed_local_modes(uin).unwrap().is_empty());
     }
 
     #[test]
