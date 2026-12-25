@@ -13,6 +13,7 @@
 pub mod achievement;
 pub mod daily;
 pub mod gamedata;
+pub mod match_rules;
 pub mod mission;
 pub mod ue3;
 
@@ -195,6 +196,8 @@ impl Commodity {
 
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
+    /// Absent only for item-only plaintext catalogs.
+    pub match_rules: Option<match_rules::MatchRules>,
     pub gamedata: gamedata::GameData,
     pub card_offers: daily::CardOffers,
     pub lottery: daily::Lottery,
@@ -215,6 +218,8 @@ impl Catalog {
         let items = decrypt(&read("DefaultItemLibrary.ini")?, "DefaultItemLibrary.ini")?;
         let comms = decrypt(&read("DefaultCommodityLibrary.ini")?, "DefaultCommodityLibrary.ini")?;
         let mut catalog = Self::from_plaintext(&items, &comms)?;
+        let engine = "DefaultEngine.ini";
+        catalog.match_rules = Some(match_rules::MatchRules::parse(&decrypt(&read(engine)?, engine)?)?);
         let system = achievement::SYSTEM;
         let awards = achievement::AWARDS;
         catalog.achievements = achievement::Achievements::parse(

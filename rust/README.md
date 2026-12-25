@@ -188,6 +188,19 @@ and change mode or map (A11E/A330/A11F). A601/A602 switches the caller between
 fighter and observer seats. A10F tells everyone where the player moved. PH uses
 two banks of 16 seats, with fighters first in each bank.
 
+A10A and A11E use the PH `DefaultEngine.ini` mode, map, capacity and rule
+tables. A refused create leaves the old room intact. A330 restores the current
+settings on refusal. A successful edit sends A11F to members and appears in
+the next A102 list and A105 entry. Capacity and password stay fixed. Team and
+free-for-all changes preserve seat numbers and readiness. A10D also accepts
+the observer camp. Ready players cannot move, and active rooms block edits.
+
+The ordinary client sends empty MapString and zero RecodeType and LiveDelaySec.
+Other values are unsupported. Applying UI restrictions at the zone and choosing
+generic failure codes are inferred. Per-map hero eligibility and server-side
+ready resets remain unverified. Set `AF_PH_CONFIG_DIR` to the installed
+`TGame/Config` to run the real-table tests outside the default install path.
+
 A390/A391 returns up to 15 matches across all local channels. A392/A393 recommends
 a room with an open fighter seat. Both identify the room's main and sub-channel.
 A direct A103 rechecks channel capacity and clan membership before moving the player.
