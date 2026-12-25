@@ -61,8 +61,7 @@ impl ZoneService {
         }
         Some(ZoneSession {
             state: s.state.clone(),
-            ids: s.ids,
-            mission_day: s.mission_day,
+            ..*s
         })
     }
 

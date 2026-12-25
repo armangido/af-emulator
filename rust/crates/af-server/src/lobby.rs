@@ -10,6 +10,8 @@
 //! Single-zone policy (inferred): reject remote handoffs, accept cancellation,
 //! discard one-way telemetry and panel state without broadcasting it.
 
+mod player_db;
+
 use std::net::Ipv4Addr;
 
 use af_proto::channel::*;
@@ -18,7 +20,7 @@ use af_proto::ids::err;
 use af_proto::login::{self, cmd as lcmd, login_err};
 use af_proto::{Message, TdrStruct};
 use af_tdr::frame::{AppFrame, ClientFrame, GEO_MAGIC, ZONE_MAGIC};
-use af_tdr::{Reader, TdrDateTime};
+use af_tdr::Reader;
 
 use crate::{Result, ZoneError, ZoneService, ZoneSession};
 
@@ -159,7 +161,13 @@ impl ZoneService {
             cur_role_gid: if with_role && s.state.current_role_gid != 0 { s.ids.to_wire(s.state.current_role_gid) } else { 0 },
             // Inferred A005 Level mapping from TGPlayerScoreData.RankLevel.
             level: self.catalog.rank_level(s.state.experience),
-            last_login_time: TdrDateTime::default(),
+            // PH A005 PlayerInfo. Keep dates stable across both copies and later role refreshes.
+            last_login_time: player_db::calendar(s.player_times.last_login),
+            last_logout_time: player_db::calendar(s.player_times.last_logout),
+            create_time: player_db::calendar(s.player_times.created),
+            // TGUI_FriendList.SavePrivateSettings -> A325. TGame 0x13d570a reads
+            // the entire word at +0x80, including GfxMovie_PlayerDetailInfo.SetMyCardInfo bits.
+            privacy_flags: self.store.sns_privacy(s.state.uin)?.unwrap_or_default(),
             // TGOnlinePlayerData.EquipedAchiCardID, TGAchievementManager.GetAchiePoint
             // and GfxMovie_AchievementSystem.UpdateCurrentLiBagData (A005 mapping inferred).
             card_id: self.store.player_card(s.state.uin)?.unwrap_or(crate::achievements::DEFAULT_CARD),
@@ -168,14 +176,18 @@ impl ZoneService {
             vote_status: self.store.mode_vote_mask(s.state.uin)?,
             ach_award_flags: self.store.achievement_award_flags(s.state.uin)?,
             clan_id: self.store.clan_of(s.state.uin)?.map_or(0, |(id, _)| id),
+            // NOT DERIVED: VerifyKey, RoleType and remaining server policy fields.
             ..Default::default()
         };
         Ok(login::NtfPlayerInfo { result: err::ZONE_SUCC, info }.frame()?)
     }
 
     /// The profile publish after FF05 (or after A147 for a new character).
-    fn profile_frames(&mut self, c: &Client) -> Result<Vec<AppFrame>> {
-        let s = c.session.as_ref().expect("session opened before the profile publish");
+    fn profile_frames(&mut self, c: &mut Client) -> Result<Vec<AppFrame>> {
+        // A resumed client can reuse a session. Snapshot before recording this login.
+        let settings = self.settings_login(c)?;
+        let s = c.session.as_mut().expect("session opened before the profile publish");
+        s.player_times = self.store.player_times(c.uin)?;
         self.social_achievements(c.uin)?;
         let mut notices = self.spending_achievements(c.uin)?;
         notices.extend(self.storage_achievement(&s.state)?);
@@ -189,8 +201,7 @@ impl ZoneService {
         out.extend(rest.by_ref().take(n_props));
         out.push(self.player_info_frame(s, true)?);
         out.extend(rest);
-        self.store.sns_presence(c.uin, true, self.now().try_into().unwrap_or_default())?;
-        out.extend(self.settings_login(c)?);
+        out.extend(settings);
         out.extend(self.sns_frames(s.state.uin)?);
         out.extend(self.mail_frames(s.state.uin)?);
         // GfxMovie_LoginLobby.DelayCheckTaskAcceptable needs the board before auto-accept.
@@ -202,6 +213,7 @@ impl ZoneService {
         }
         out.push(login::NtfZoneHints(0).frame()?);
         out.extend(notices);
+        self.store.sns_presence(c.uin, true, self.now().try_into().unwrap_or_default())?;
         self.mail_ready.insert(s.state.uin);
         Ok(out)
     }
@@ -423,7 +435,7 @@ impl ZoneService {
                 return Ok(vec![login::ResCreateAccount(err::ZONE_SUCC).frame()?]);
             }
             (Some(_), Some(_)) => login_err::NOACCOUNTEXIST,
-            (Some(n), None) => match self.store.claim_nickname(c.uin, n)? {
+            (Some(n), None) => match self.store.claim_nickname_at(c.uin, n, self.now())? {
                 true => err::ZONE_SUCC,
                 false => login_err::NICKNAMEEXIST,
             },
@@ -433,6 +445,7 @@ impl ZoneService {
         if result == err::ZONE_SUCC {
             let s = c.session.as_mut().expect("session");
             s.state.nickname = nick;
+            s.player_times = self.store.player_times(c.uin)?;
             // A006 must wait for A146/A147 (the client's CreateRole latch), so only A005 now.
             out.push(self.player_info_frame(s, false)?);
             c.first_nickname = FirstNickname::AwaitingChangeRole;

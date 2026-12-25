@@ -444,7 +444,11 @@ impl ZoneService {
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
         if let Err(e) = self.team_disconnect(uin) { eprintln!("[af-server] leaving party failed: {e}"); }
-        if let Err(e) = self.store.sns_presence(uin, false, self.now().try_into().unwrap_or_default()) {
+        // A005 LastLogoutTime (PH PlayerInfo). Only profile_frames records a
+        // login and sets mail_ready. A transport alone has no matching login.
+        if self.mail_ready.remove(&uin)
+            && let Err(e) = self.store.sns_presence(uin, false, self.now().try_into().unwrap_or_default())
+        {
             eprintln!("[af-server] SNS logout failed: {e}");
         }
         if let Err(e) = self.mission_disconnect(uin) {
@@ -455,7 +459,6 @@ impl ZoneService {
         if let Err(e) = self.store.clan_disconnect(uin) {
             eprintln!("[af-server] clan disconnect failed: {e}");
         }
-        self.mail_ready.remove(&uin);
         self.channel_of.remove(&uin);
         if self.online.remove(&uin)
             && let Err(e) = self.announce_presence(uin, af_proto::friend::EFST_LOGOUT)
