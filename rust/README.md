@@ -218,6 +218,24 @@ Inferred, not read from the game: A10B is followed by A105 for the creator (Pyth
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
 `EPlayerState_*` value.
 
+## PH match modes
+
+`matchmodes` handles personal, solo bounty and Happy Match discovery and queues,
+personal standings and dropout snapshots, Happy Point exchanges, and scheduled
+online VS rooms. The client receives F107 after the existing dedicated-server
+ticket path accepts the roster. Ordinary rooms stay in their own directory.
+
+**NOT DERIVED** — The client supplies no pairing algorithm, paid pool price list,
+tournament schedule, initial Happy Points or recharge eligibility. By default the
+zone has no open pools or events. A trusted caller can supply `MatchModes::pools`,
+`happy_time`, `tops`, `publish_vs` and `ZoneService::start_queued_match`. There is
+no automatic allocator. Queue exclusivity, VS permissions and peer delivery are
+inferred from the PH handlers and marked in the code.
+
+The legacy F1xx clan actions and VS winner declaration are decode-only. PH uses
+the separate CT/BT team flows. E008, E00D and E00F lack packet layouts in PH.
+No client packet sets a winner, grants a recharge or supplies a DS address.
+
 ## Match results
 
 The zone handles common-room quit (A117–A119), successful loading (A11C/A11D), and

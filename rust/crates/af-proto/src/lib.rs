@@ -18,6 +18,7 @@ pub mod ids;
 pub mod login;
 pub mod mail;
 pub mod match_results;
+pub mod matchmodes;
 pub mod messages;
 pub mod mission;
 pub mod records;

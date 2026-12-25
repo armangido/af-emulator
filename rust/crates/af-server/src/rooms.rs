@@ -112,12 +112,12 @@ impl Room {
     // GfxMovie_MultiPlayerRoom.CheckCampPlayerCount and TGame.exe 0x152b690:
     // each 16-seat bank begins with half the fighters. TGOnlineMultiGameRoom.
     // TGOnlineDelegateHandler_NotifyStartMatch passes Team=1 for seats 0..15, else 0.
-    fn camp_seats(&self, camp: u8) -> std::ops::Range<i16> {
+    pub(crate) fn camp_seats(&self, camp: u8) -> std::ops::Range<i16> {
         let f = i16::from(self.fighter_capacity);
         if camp == 1 { 0..(f + 1) / 2 } else { 16..16 + f / 2 }
     }
 
-    fn is_fighter(&self, seat: i16) -> bool {
+    pub(crate) fn is_fighter(&self, seat: i16) -> bool {
         self.camp_seats(1).contains(&seat) || self.camp_seats(0).contains(&seat)
     }
 
@@ -330,6 +330,17 @@ impl ZoneService {
     /// `ds` for each of `uins`. With join tickets the players are registered on the dedicated server first and get their own
     /// keys; otherwise all get the configured key. `None`: the server did not take them, so nobody may be sent.
     fn ds_for_players(&mut self, id: u64, uins: &[u32], new_match: bool, ds: &GameServerInfo) -> Option<Vec<(u32, GameServerInfo)>> {
+        // Ordinary rooms and team room allocations (A3A0) share this path.
+        let room = self.rooms.rooms.get(&id).or_else(|| self.rooms.allocations.get(&id))?;
+        let mut tickets = room.tickets.clone();
+        let infos = self.assign_ds(room, uins, new_match, ds, &mut tickets)?;
+        self.rooms.rooms.get_mut(&id).or_else(|| self.rooms.allocations.get_mut(&id))?.tickets = tickets;
+        Some(infos)
+    }
+
+    /// Also used for F107 rosters, which never enter the ordinary room directory.
+    pub(crate) fn assign_ds(&self, room: &Room, uins: &[u32], new_match: bool, ds: &GameServerInfo, assigned: &mut Option<MatchTickets>) -> Option<Vec<(u32, GameServerInfo)>> {
+        let id = room.id;
         let cfg = &self.cfg.dedicated_server;
         let secret = match cfg.ticket_secret() {
             Ok(Some(secret)) => secret,
@@ -341,13 +352,16 @@ impl ZoneService {
         };
         // A single Linux server runs one match, and a new match removes the tickets of the old one. With a lobby manager every
         // match has its own port.
-        if self.rooms.rooms.values().chain(self.rooms.allocations.values()).any(|r| r.id != id && r.playing && r.tickets.as_ref().is_some_and(|t| t.port.is_none()) && r.members.iter().any(|m| m.state == player::STATE_IN_MATCH)) {
+        // A separately allocated F107 roster can have the same numeric ID as a lobby room.
+        if self.matchmodes.single_busy() || self.rooms.rooms.values().chain(self.rooms.allocations.values()).any(|r| {
+            !std::ptr::eq(r, room) && r.playing && r.tickets.as_ref().is_some_and(|t| t.port.is_none())
+                && r.members.iter().any(|m| m.state == player::STATE_IN_MATCH)
+        }) {
             eprintln!("[af-server] room {id}: the dedicated server is used by another room");
             return None;
         }
         let host = if cfg.host.is_empty() { self.cfg.server.host.to_string() } else { cfg.host.clone() };
         let (port, now) = (cfg.lobby_port, (self.clock)());
-        let room = self.rooms.rooms.get_mut(&id).or_else(|| self.rooms.allocations.get_mut(&id))?;
         let mut players = Vec::new();
         for m in room.members.iter().filter(|m| uins.contains(&m.uin)) {
             let state = match self.store.load_player(m.uin) {
@@ -368,14 +382,14 @@ impl ZoneService {
                 items: state.map(|s| s.props.iter().filter(|p| !p.is_expired(now)).map(|p| p.item_id).collect()),
             });
         }
-        let mut tickets = if new_match { MatchTickets::default() } else { room.tickets.clone().unwrap_or_default() };
+        let mut tickets = if new_match { MatchTickets::default() } else { assigned.take().unwrap_or_default() };
         let start = tickets::Room { mode: room.settings.mode_id, map: room.settings.map_id, flags: room.settings.flags, max: room.fighter_capacity };
         if let Err(e) = tickets.send(&host, port, &secret, &players, new_match.then_some(&start)) {
             eprintln!("[af-server] room {id}: join tickets refused by {host}:{port}: {e}");
             return None;
         }
         let out = uins.iter().map(|&u| (u, GameServerInfo { ds_key: tickets.key(u), port: tickets.port.unwrap_or(ds.port), ..ds.clone() })).collect();
-        room.tickets = Some(tickets);
+        *assigned = Some(tickets);
         Some(out)
     }
 
@@ -434,6 +448,7 @@ impl ZoneService {
             eprintln!("[af-server] mission checkpoint failed: {e}");
         }
         self.mission_since.remove(&uin);
+        self.leave_matchmodes(uin);
         self.mail_ready.remove(&uin);
         self.channel_of.remove(&uin);
         if self.online.remove(&uin)
