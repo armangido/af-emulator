@@ -28,6 +28,7 @@ pub mod room;
 pub mod room_extras;
 pub mod settings;
 pub mod verify;
+pub mod zn2ds;
 
 pub use login::*;
 pub use messages::*;

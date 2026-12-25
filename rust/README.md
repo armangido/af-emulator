@@ -242,10 +242,23 @@ return to the waiting room (A122). A failed load updates the seat with A119. The
 infers the notification order and releases the room's join tickets after its last
 active seat leaves. `match_results.rs` cites the client functions for each message.
 
-For regular multiplayer, `TGGame.EndGame` calls `TGOnlineDS.SendGameOverReport`.
-A11B travels from the zone to the scoreboard. The dedicated-server report transport
-and reward formulas remain unverified. The zone does not accept client scoreboards,
-emit A11B, accumulate multiplayer stats or award XP or GP.
+### Zone and dedicated-server reports
+
+The transport must supply a trusted `zn2ds::DsId` for each playing room and lease.
+For PH v8, pass `ZoneService::build_sync_player_info(ds)` to DSM forwarding.
+Use `af_proto::zn2ds::split_forwarded` then `on_ds_packet(ds, cmd, body)`
+for 206 and 201. Cancel abandoned assignments with `cancel_ds_match`.
+The 4096-byte forwarding limit applies to the whole packet. Fragmentation is unknown.
+
+PH TGame.exe uses a separate local-agent format. `begin_native_match` and
+`on_game_over_buffer` accept the original pre-send memory layout for regular PvP.
+No listener or transport is enabled here. Neither path accepts client scores.
+Each assignment commits once with its replay receipt, PvP records and verified
+mission and achievement progress. A11B and personal notices queue after commit.
+Delivery order and mapping v8 BaseEXP and GP to direct credits are inferred.
+The local-agent report supplies kills but no payout. Bonus formulas, item wear,
+other modes and actual agent interoperability remain unverified.
+Regenerate with `sh tools/gen_zn2ds.sh /path/to/TGame/TDR`.
 
 ## Player records and training
 
@@ -428,10 +441,10 @@ to exercise the full catalogs. SQLite stores progress, first completions, claims
 and the equipped card. A claim commits with the inventory and uses the shop's A00A path.
 
 Clan membership, friend count, GP/AP spending and storage size use server data.
-Match settlement should call `ZoneService::record_achievement_progress(uin, id, total)`
-with an absolute verified counter or 1 for a completed event, then deliver the returned
-C005 frames to that player. Kills, wins, mode objectives and QT voice conditions
-still need settlement. C00C cannot supply a counter.
+PvP settlement calls `ZoneService::record_achievement_progress(uin, id, total)`
+with an absolute verified counter or 1 for a completed event, then delivers the returned
+C005 frames to that player. Ladder, other mode objectives and QT voice conditions
+remain pending. C00C cannot supply a counter.
 
 The current-stage encoding, timestamp units, rejection codes, C010 audience and
 C012-before-A00A order are inferred. The movie disables claims after any award bit
@@ -450,9 +463,8 @@ A fresh account has no eligible task until rank 2 without a net café entitlemen
 credits commit with the claim and publish the shop wallet and Consumer List frames.
 The per-player random draw, weekly anchor, failed-only drop and notification order are
 inferred. Daily cycles roll over at 00:00 UTC. Online time works for missions 37–39.
-Match qualification and clan prestige are pending. Settlement can call
-`ZoneService::record_match_progress` with the owned GID, exact catalog goal and verified
-cumulative total. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
+Regular PvP qualifies tasks 1, 2, 10, 11, 46, 47 and 49–51 using the active
+acceptance GID and exact catalog condition. Other modes and clan prestige remain pending. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
 
 ## Next milestones
 

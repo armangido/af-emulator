@@ -18,6 +18,7 @@ pub mod friend;
 pub mod mail;
 pub mod mission;
 mod records;
+pub mod zn2ds;
 mod daily;
 pub use daily::DailyChange;
 mod matchmodes;
@@ -139,6 +140,7 @@ impl Store {
         conn.execute_batch(admin::ADMIN_SCHEMA)?;
         conn.execute_batch(mission::SCHEMA)?;
         conn.execute_batch(records::SCHEMA)?;
+        conn.execute_batch(zn2ds::SCHEMA)?;
         conn.execute_batch(daily::SCHEMA)?;
         conn.execute_batch(matchmodes::SCHEMA)?;
         conn.execute_batch(settings::SCHEMA)?;

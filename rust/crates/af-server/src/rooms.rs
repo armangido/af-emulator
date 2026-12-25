@@ -197,6 +197,10 @@ pub struct Rooms {
 }
 
 impl Rooms {
+    pub(crate) fn match_room(&self, id: u64) -> Option<&Room> {
+        self.rooms.get(&id).or_else(|| self.allocations.get(&id))
+    }
+
     pub fn room_of(&self, uin: u32) -> Option<&Room> {
         self.by_uin.get(&uin).and_then(|id| self.rooms.get(id))
     }
@@ -443,6 +447,7 @@ impl ZoneService {
 
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
+        self.ds_matches.refresh.remove(&uin);
         if let Err(e) = self.team_disconnect(uin) { eprintln!("[af-server] leaving party failed: {e}"); }
         if let Err(e) = self.store.sns_presence(uin, false, self.now().try_into().unwrap_or_default()) {
             eprintln!("[af-server] SNS logout failed: {e}");

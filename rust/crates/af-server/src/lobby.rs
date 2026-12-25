@@ -273,6 +273,9 @@ impl ZoneService {
 
     /// Lobby dispatch; inventory and shop commands fall through to [`ZoneService::handle`].
     pub fn handle_client(&mut self, c: &mut Client, req: &ClientFrame) -> Result<Vec<AppFrame>> {
+        if let Some(session) = c.session.as_mut() {
+            self.refresh_match_balances(session)?;
+        }
         let body = &req.frame.body;
         if req.frame.magic != ZONE_MAGIC {
             return Err(ZoneError::Unhandled(req.frame.cmd));
