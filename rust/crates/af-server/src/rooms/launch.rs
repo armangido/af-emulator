@@ -6,6 +6,7 @@
 
 use super::*;
 use af_proto::ds2dsm::GameSettings;
+#[cfg(test)]
 use af_proto::room::launch::{
     C2ZN_ReqSetReadyToMatch, C2ZN_ReqSetReadyToObserve, C2ZN_ReqStartMatch,
 };
@@ -146,11 +147,11 @@ impl ZoneService {
         // ReadyGame / ReadySpector and 0x152b864. Watch while playing
         // sends JoinMatch(1) instead. A112 is a notice, no failure field.
         let observe = req.frame.cmd == REQ_SETREADYTOOBSERVE;
+        // proto_c2zn gives A110/A111 a one-byte Padding, but TGame.exe
+        // 0x152b7b4/0x152b864 send no payload. Accept either body.
         let want = if observe {
-            decode::<C2ZN_ReqSetReadyToObserve>(&req.frame.body)?;
             player::STATE_READY_TO_OBSERVE
         } else {
-            decode::<C2ZN_ReqSetReadyToMatch>(&req.frame.body)?;
             player::STATE_READY_TO_MATCH
         };
         let Some(&id) = self.rooms.by_uin.get(&uin) else {
@@ -190,7 +191,8 @@ impl ZoneService {
     pub(super) fn start_match(&mut self, uin: u32, body: &[u8]) -> Result<Vec<AppFrame>> {
         // OnlineRequest_StartMatch 0x152b95b. INFERRED: preserve A114
         // before A11A and send no duplicate allocation for a playing room.
-        decode::<C2ZN_ReqStartMatch>(body)?;
+        // Padding only. Accept an empty body as for A110/A111.
+        let _ = body;
         let Some(room) = self.rooms.room_of(uin).filter(|r| r.owner == uin) else {
             return Ok(vec![ResStartMatch(room_err::BADROOMID).frame()?]);
         };
@@ -508,9 +510,6 @@ mod tests {
     fn malformed_requests_never_start_or_allocate() {
         let (mut z, mut a, _, id) = setup(OPEN);
         for (cmd, body) in [
-            (0xa110, vec![]),
-            (0xa111, vec![0, 0]),
-            (0xa113, vec![]),
             (0xa115, vec![0]),
             (0xa115, vec![0, 0, 0]),
         ] {
@@ -631,18 +630,10 @@ mod tests {
         );
         z.rooms.take_outbox(b.uin);
         assert!(fight(&mut z, &mut a).is_empty());
-        for expected in [10, 8] {
-            let frames = watch(&mut z, &mut a);
-            assert_eq!(cmds(&frames), [0xa112]);
-            assert_eq!(z.rooms.take_outbox(b.uin), frames);
-            assert_eq!(
-                NtfSetReady::from_bytes(&frames[0].body).unwrap(),
-                NtfSetReady {
-                    seat_index: 4,
-                    ready_state: expected
-                }
-            );
-        }
+        // StartWatchMatch: an observing host starts directly (ReqStartMatch),
+        // it never readies. The owner's ready request is ignored.
+        assert!(watch(&mut z, &mut a).is_empty());
+        assert!(z.rooms.take_outbox(b.uin).is_empty());
         let failed = start(&mut z, &mut a);
         assert_eq!(
             NtfStartMatch::from_bytes(&failed[1].body).unwrap().result,

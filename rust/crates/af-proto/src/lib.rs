@@ -27,6 +27,7 @@ pub mod mission;
 pub mod records;
 pub mod room;
 pub mod room_extras;
+pub mod player_filters;
 pub mod settings;
 pub mod verify;
 pub mod zn2ds;
