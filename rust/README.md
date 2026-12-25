@@ -12,7 +12,7 @@ query and TGame's zone list) and ZONE (65006). A client logs in, creates its cha
 first time, gets its profile, inventory and wallet, and then reaches the inventory and shop
 handlers. A TGame restart within the session lifetime reconnects without logging in again.
 Accounts and sessions use the Python server's tables, so the two servers can share a database.
-Rooms, matches, friends and clans are not ported yet; their commands are logged and ignored.
+See the sections below for rooms, matches, friends and clans.
 
 ## Source of truth
 
@@ -69,8 +69,8 @@ Differences from the Python server that come from the binary data:
 * Repair (`0xA50B`) and time extension (`0xA509`) are new; Python had neither.
 * Season-time replies (`0xF125`/`0xF127`) are six `i32` with no Result field. Python put a
   `u16` Result first, shifting every field by two bytes.
-* `0xA357`/`0xA358` is `DetailedMainChnlList`, not a channel ping. The Rust server answers with
-  Result and zero rows; Python sent Result and an empty string.
+* `0xA357`/`0xA358` is `DetailedMainChnlList`. It lists all configured main channels
+  and the numbered sub-channel ranges on this zone.
 * Permanent props depend on the item library's `ConsumeType`. The client shows a duration only
   through `GetAvailTimeStr(hours)` (decrypted `UTGame.u`): `-1` is "Permanent", anything `<= 0`
   is "1Hour", otherwise days or hours. Timed items (`ConsumeType = 1`, e.g. QBS09) pass
@@ -106,7 +106,7 @@ Still inferred, to confirm in a live session:
 crates/af-tdr      TDR codec, zone app frames, read-only proto_c2zn.tdr reader
 crates/af-proto    message structs + IDs, verified against the metalib
 crates/af-config   server.toml
-crates/af-catalog  encrypted item/commodity library reader
+crates/af-catalog  encrypted item, commodity and achievement library reader
 crates/af-game     player state, inventory, renew, shop rules (pure logic)
 crates/af-store    SQLite, schema-compatible with the Python server's database
 crates/af-net      login and connection: AUTH/AP, DIR, TACC role query, TPDU, ciphers, sessions
@@ -144,6 +144,41 @@ Channel switch (A12E/A12F), room list, create, enter, leave, camp, ready, settin
 join and quit are in `crates/af-server/src/rooms.rs`; every layout and ID is read from PH's
 `proto_c2zn.tdr` (`check` covers them). The client waits for the A12F answer before it shows the
 room list, which is why entering a channel used to hang.
+
+### Lobby directory and room refresh
+
+Each `[[channels]]` entry supplies a main channel for A355/A356, A132/A133 and
+A357/A358. Sub-channel IDs run from 1 across all entries. A133 carries literal
+names. A358 expands numbered ranges, so use labels like `Channel 1` and
+`Channel 2` for consistent display. For unnumbered names the server infers a
+number from the position within the main channel. The client reserves `%` for
+the number position. The detailed directory replaces literal percent signs with spaces.
+
+A100 polls every four seconds. Each A102 clears and redraws the current
+sub-channel, including when the last room closes. The server derives lock,
+in-match and full flags from live rooms and preserves the host's spectator
+option. The PH room-info-by-ID native returns without sending a request.
+
+This zone advertises a single endpoint. A130/A131 declines remote handoff
+and A137/A138 accepts cancellation. These are inferred single-zone policies.
+FF02, FF03 and FF20 receive no reply. Panel presence forwarding is unimplemented.
+
+### Room actions and search
+
+The host can rename the room (A210–A212), transfer ownership (A603/A604 and A10C)
+and change mode or map (A11E/A330/A11F). A601/A602 switches the caller between
+fighter and observer seats. A10F tells everyone where the player moved. PH uses
+two banks of 16 seats, with fighters first in each bank.
+
+A390/A391 returns up to 15 matches across all local channels. A392/A393 recommends
+a room with an open fighter seat. Both identify the room's main and sub-channel.
+A direct A103 rechecks channel capacity and clan membership before moving the player.
+On a quick-game miss the client can start room creation. The zone infers
+reply order, generic refusal codes, first-free seat choice, flag matching and
+room ordering. Search has no remote-zone ranking or progression checks. A407
+remains disabled until the speaker debit can be verified.
+
+### Starting a match
 
 When the owner presses Start, every member gets `ZN2C_NtfStartMatch` with the address in
 `[dedicated_server]`:
@@ -260,6 +295,27 @@ inferred. Daily cycles roll over at 00:00 UTC. Online time works for missions 37
 Match qualification and clan prestige are pending. Settlement can call
 `ZoneService::record_match_progress` with the owned GID, exact catalog goal and verified
 cumulative total. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
+
+## Achievements and player cards
+
+C001–C012 cover category progress, earned cards, new completions, card edits, score,
+recent and per-level history, friend checks, card lookups, match card notices and
+score awards. The server loads 355 IDs across 440 stages from
+`DefaultTGAchievementSystem.ini` and six item bundles from `DefaultTGAchievementAward.ini`.
+Set `AF_PH_CONFIG_DIR` to the installed `TGame/Config` directory when running tests
+to exercise the full catalogs. SQLite stores progress, first completions, claims
+and the equipped card. A claim commits with the inventory and uses the shop's A00A path.
+
+Clan membership, friend count, GP/AP spending and storage size use server data.
+Match settlement should call `ZoneService::record_achievement_progress(uin, id, total)`
+with an absolute verified counter or 1 for a completed event, then deliver the returned
+C005 frames to that player. Kills, wins, mode objectives and QT voice conditions
+still need settlement. C00C cannot supply a counter.
+
+The current-stage encoding, timestamp units, rejection codes, C010 audience and
+C012-before-A00A order are inferred. The movie disables claims after any award bit
+is set. There is no monthly reset or activity-day eligibility rule yet. See
+`crates/af-server/src/achievements.rs` for the script references.
 
 ## Next milestones
 

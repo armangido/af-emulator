@@ -24,19 +24,25 @@ impl Report {
 const ZONE_SPECS: &[&[Spec]] = &[
     ALL_SPECS,
     crate::login::LOGIN_SPECS,
+    crate::channel::CHANNEL_SPECS,
     crate::room::ROOM_SPECS,
+    crate::room_extras::ROOM_EXTRAS_SPECS,
     crate::clan::CLAN_SPECS,
     crate::clan::CLAN2_SPECS,
     crate::friend::FRIEND_SPECS,
     crate::mission::MISSION_SPECS,
     crate::match_results::MATCH_RESULTS_SPECS,
     MAIL_SPECS,
+    crate::achievement::ACHIEVEMENT_SPECS,
 ];
 
 const ZONE_MACROS: &[&[(&str, i32)]] = &[
     MACROS,
     crate::login::LOGIN_MACROS,
+    crate::channel::CHANNEL_MACROS,
     crate::room::ROOM_MACROS,
+    crate::room_extras::ROOM_EXTRAS_MACROS,
+    crate::room_extras::ROOM_EXTRAS_ENUM_MACROS,
     crate::clan::CLAN_MACROS,
     crate::clan::CLAN2_MACROS,
     crate::clan::CLAN_CONFIRM_MACROS,
@@ -48,6 +54,8 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
     crate::match_results::MATCH_RESULTS_MACROS,
     MAIL_MACROS,
     MAIL_ENUM_MACROS,
+    crate::achievement::ACHIEVEMENT_MACROS,
+    crate::achievement::ACHIEVEMENT_ENUM_MACROS,
 ];
 
 /// Zone protocol (`proto_c2zn.tdr`).
