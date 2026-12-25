@@ -40,8 +40,13 @@ fn main() -> ExitCode {
         return account_create(&config, &positional);
     }
     if sub == "check" {
-        return match af_config::ServerToml::load(&config).map_err(BootError::from).and_then(|cfg| inspect_game(&cfg)) {
-            Ok((_, rep)) => {
+        let result = if std::env::var_os("AF_CHECK_IN_MEMORY").as_deref() == Some("1".as_ref()) {
+            af_server::boot::check_in_memory(&config).map(|(_, rep)| rep)
+        } else {
+            af_config::ServerToml::load(&config).map_err(BootError::from).and_then(|cfg| inspect_game(&cfg)).map(|(_, rep)| rep)
+        };
+        return match result {
+            Ok(rep) => {
                 print_report(&rep);
                 if rep.mismatches.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
             }
@@ -158,7 +163,7 @@ fn print_report(r: &BootReport) {
     for m in &r.mismatches {
         println!("  MISMATCH {m}");
     }
-    println!("catalog: {} items, {} commodities", r.items, r.commodities);
+    println!("catalog: {} items, {} commodities, {} open missions", r.items, r.commodities, r.missions);
 }
 
 fn show(label: &str, frames: &[AppFrame]) {

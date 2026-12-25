@@ -10,6 +10,8 @@
 //! only ASCII structure is parsed, which is safe because GBK trail bytes never collide with
 //! `"`, `,`, `(` or `)`.
 
+pub mod achievement;
+pub mod mission;
 pub mod ue3;
 
 use aes::Aes128;
@@ -132,13 +134,15 @@ impl Commodity {
 
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
+    pub achievements: achievement::Achievements,
+    pub missions: mission::Missions,
     pub items: BTreeMap<i32, Item>,
     pub commodities: BTreeMap<i32, Commodity>,
     rank_thresholds: Vec<i32>,
 }
 
 impl Catalog {
-    /// Load item, commodity and rank data from `<game>/TGame/Config`.
+    /// Load the item, commodity, achievement, rank and mission data from `<game>/TGame/Config`.
     pub fn load_dir(dir: &Path) -> Result<Self, CatalogError> {
         let read = |name: &str| {
             let p = dir.join(name);
@@ -146,15 +150,16 @@ impl Catalog {
         };
         let items = decrypt(&read("DefaultItemLibrary.ini")?, "DefaultItemLibrary.ini")?;
         let comms = decrypt(&read("DefaultCommodityLibrary.ini")?, "DefaultCommodityLibrary.ini")?;
-        let mut cat = Self::from_plaintext(&items, &comms)?;
-        const RANK_FILE: &str = "DefaultRankData.ini";
-        match read(RANK_FILE) {
-            Ok(data) => cat.load_ranks(&decrypt(&data, RANK_FILE)?)?,
-            // Existing two-file catalog installations retain the minimum rank.
-            Err(CatalogError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-        Ok(cat)
+        let mut catalog = Self::from_plaintext(&items, &comms)?;
+        let system = achievement::SYSTEM;
+        let awards = achievement::AWARDS;
+        catalog.achievements = achievement::Achievements::parse(
+            &decrypt(&read(system)?, system)?, &decrypt(&read(awards)?, awards)?, &catalog,
+        )?;
+        let ranks = decrypt(&read("DefaultRankData.ini")?, "DefaultRankData.ini")?;
+        catalog.load_ranks(&ranks)?;
+        catalog.missions = mission::Missions::parse(&read("../Data/S_ResourceMission.bin")?, &ranks)?;
+        Ok(catalog)
     }
 
     /// TGPlayerScoreData.RankDatas is indexed by Level, including a dummy row at 0.

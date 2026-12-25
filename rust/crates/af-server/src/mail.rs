@@ -321,7 +321,7 @@ impl ZoneService {
         // Allocate against the persisted inventory, including previous claims on
         // another connection for this recipient.
         let Some(state) = self.store.load_player(s.state.uin)? else { return Ok(vec![res.frame()?]) };
-        let mut next = ZoneSession { ids: s.ids, state };
+        let mut next = ZoneSession { state, ..*s };
         let props = build_commodity_props(&mut next.state, &self.catalog, self.cfg.player.template_uin, &gift.item_ids, gift.hours, self.now());
         next.state.props.extend(props.iter().cloned());
         // TGUI_GiftList.OnConfirmGift (DLH_ERR_SUCC) displays ItemIDArray and refreshes

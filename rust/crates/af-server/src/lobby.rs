@@ -4,9 +4,15 @@
 //! The order of the login publish follows the Python server, which established it live:
 //! the client sends FF05 only after it accepts A001, and the profile (A005), props (A006),
 //! wallet (A00A) and hints (FF13) must wait for it.
+//!
+//! PH's A357 requests the detailed directory. A358 uses numbered ranges. Grouping
+//! consecutive names and numbering unnumbered labels by position are inferred.
+//! Single-zone policy (inferred): reject remote handoffs, accept cancellation,
+//! discard one-way telemetry and panel state without broadcasting it.
 
 use std::net::Ipv4Addr;
 
+use af_proto::channel::*;
 use af_proto::geo::{self, PingInfo, ReqZoneList, ResPingList, ResZoneList, ZoneInfo};
 use af_proto::ids::err;
 use af_proto::login::{self, cmd as lcmd, login_err};
@@ -51,7 +57,12 @@ pub const LOBBY_HANDLED: &[u16] = &[
     lcmd::REQ_CREATEACCOUNT,
     lcmd::REQ_CHANGE_ROLE,
     lcmd::REQ_MAINCHNLLIST,
-    lcmd::REQ_DETAILEDMAINCHNLLIST,
+    C2ZN_ReqDetailedMainChnlList::CMD,
+    C2ZN_ReqSwitchZone::CMD,
+    C2ZN_ReqCancelSwitchZone::CMD,
+    C2ZN_NtfAntibotMsg::CMD,
+    C2ZN_NtfClientStat::CMD,
+    C2ZN_NtfUIPanel::CMD,
     lcmd::REQ_ZONECHANNEL_LIST,
     lcmd::REQ_PLMATCHSEASONTIME,
     lcmd::REQ_CLMATCHSEASONTIME,
@@ -78,6 +89,31 @@ fn parse_nickname(body: &[u8]) -> Option<String> {
 
 fn local_ip(host: Ipv4Addr) -> u32 {
     login::wire_ip(host)
+}
+
+// PH always inserts a decimal index. 0x151bf86 splits on '%' and
+// 0x151c126 formats prefix + index + suffix. Keep leading zeroes in
+// the prefix. For plain labels use the position within this main.
+fn channel_label(name: &str, position: u16) -> (String, u16) {
+    let name = name.replace('%', " ");
+    let end = name.trim_end_matches(|c: char| !c.is_ascii_digit()).len();
+    let start = name[..end].trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    if let Ok(n) = name[start..end].parse::<u16>() {
+        let prefix = &name[..end - n.to_string().len()];
+        let suffix = &name[end..];
+        if suffix.is_empty() {
+            return (prefix.to_owned(), n);
+        }
+        if !prefix.is_empty() {
+            return (format!("{prefix}%{suffix}"), n);
+        }
+    }
+    // ChannelPrefixName is a TDR string[32], including the terminator.
+    if name.len() < 31 && !name.ends_with(' ') {
+        (format!("{name} "), position)
+    } else {
+        (name, position)
+    }
 }
 
 impl ZoneService {
@@ -119,6 +155,11 @@ impl ZoneService {
             // Inferred A005 Level mapping from TGPlayerScoreData.RankLevel.
             level: self.catalog.rank_level(s.state.experience),
             last_login_time: TdrDateTime::default(),
+            // TGOnlinePlayerData.EquipedAchiCardID, TGAchievementManager.GetAchiePoint
+            // and GfxMovie_AchievementSystem.UpdateCurrentLiBagData (A005 mapping inferred).
+            card_id: self.store.player_card(s.state.uin)?.unwrap_or(crate::achievements::DEFAULT_CARD),
+            ach_score: self.achievement_score(s.state.uin)?,
+            ach_award_flags: self.store.achievement_award_flags(s.state.uin)?,
             clan_id: self.store.clan_of(s.state.uin)?.map_or(0, |(id, _)| id),
             ..Default::default()
         };
@@ -128,6 +169,9 @@ impl ZoneService {
     /// The profile publish after FF05 (or after A147 for a new character).
     fn profile_frames(&mut self, c: &Client) -> Result<Vec<AppFrame>> {
         let s = c.session.as_ref().expect("session opened before the profile publish");
+        self.social_achievements(c.uin)?;
+        let mut notices = self.spending_achievements(c.uin)?;
+        notices.extend(self.storage_achievement(&s.state)?);
         let mut out = vec![self.player_info_frame(s, false)?];
         let login_frames = self.login_frames(s)?;
         let n_props = login_frames.iter().take_while(|f| f.cmd == af_proto::ids::cmd::NTF_PLAYERPROPS).count();
@@ -137,11 +181,15 @@ impl ZoneService {
         out.extend(rest);
         out.extend(self.sns_frames(s.state.uin)?);
         out.extend(self.mail_frames(s.state.uin)?);
+        // GfxMovie_LoginLobby.DelayCheckTaskAcceptable needs the board before auto-accept.
+        // Its position after the mailbox and before zone hints is inferred.
+        out.extend(self.mission_profile(s)?);
         // Inferred timing for the completion list used by GfxMovie_NewGuide.CheckFinishData.
         if let Some(frame) = self.local_match_info(c.uin)? {
             out.push(frame);
         }
         out.push(login::NtfZoneHints(0).frame()?);
+        out.extend(notices);
         self.mail_ready.insert(s.state.uin);
         Ok(out)
     }
@@ -161,6 +209,53 @@ impl ZoneService {
         c.first_nickname = if first { FirstNickname::AwaitingCreate } else { FirstNickname::No };
         c.awaiting_ff05 = !first;
         Ok(vec![self.res_login(c)?])
+    }
+
+    // A355/A356 (0x1508605, 0x152a4d0) and A357/A358 (0x152a269..0x152a30c)
+    // share the ID, type, name, capacity and population fields.
+    fn main_summary(&self, m: &af_config::MainChannel) -> login::MainChnlInfo {
+        login::MainChnlInfo {
+            id: m.id,
+            kind: m.kind.wire(),
+            name: m.name.clone(),
+            capacity: m.sub_capacity.saturating_mul(m.subs.len() as u32),
+            players: m.subs.iter().map(|(id, _)| self.channel_players(*id)).sum(),
+            dsa_ips: [local_ip(self.cfg.server.host); 3],
+        }
+    }
+
+    fn main_details(&self, m: &af_config::MainChannel) -> DetailedMainChnlInfo {
+        let main = self.main_summary(m);
+        let mut ranges: Vec<MainChnlZoneInfo> = Vec::new();
+        for (pos, (id, name)) in m.subs.iter().enumerate() {
+            // 0x151be50 expands StartChannelID+i separately from IndexStartFrom+i.
+            // 0x151c3ac appends the latter to the prefix. A133 carries literal names.
+            let (prefix, index) = channel_label(name, pos as u16 + 1);
+            if let Some(last) = ranges.last_mut()
+                && last.channel_prefix_name == prefix
+                && last.index_start_from.checked_add(last.channel_count) == Some(index)
+            {
+                last.channel_count += 1;
+                continue;
+            }
+            ranges.push(MainChnlZoneInfo {
+                ipv4: local_ip(self.cfg.server.host),
+                port: self.cfg.network.zone_port,
+                channel_count: 1,
+                index_start_from: index,
+                channel_prefix_name: prefix,
+                start_channel_id: *id,
+            });
+        }
+        DetailedMainChnlInfo {
+            main_chnl_id: main.id,
+            main_chnl_type: main.kind,
+            main_chnl_name: main.name,
+            player_capacity: main.capacity,
+            player_num: main.players,
+            zone_count: ranges.len() as u16,
+            m_chnl_zone_info: ranges,
+        }
     }
 
     /// Lobby dispatch; inventory and shop commands fall through to [`ZoneService::handle`].
@@ -183,7 +278,13 @@ impl ZoneService {
                 c.awaiting_ff05 = false;
                 self.profile_frames(c)
             }
-            lcmd::REQ_HEARTBEAT => Ok(vec![login::ResHeartbeat(0).frame()?]),
+            lcmd::REQ_HEARTBEAT => {
+                let mut out = vec![login::ResHeartbeat(0).frame()?];
+                if let Some(s) = c.session.as_mut() {
+                    self.mission_rollover(s, &mut out)?;
+                }
+                Ok(out)
+            }
             lcmd::REQ_CHECK_NICKNAME => {
                 let result = match parse_nickname(body) {
                     Some(n) if valid_nickname(&n) => {
@@ -207,48 +308,67 @@ impl ZoneService {
                 Ok(out)
             }
             lcmd::REQ_MAINCHNLLIST => {
-                let ip = local_ip(self.cfg.server.host);
-                Ok(vec![
-                    login::ResMainChnlList {
-                        result: err::ZONE_SUCC,
-                        // Type 0: advertising MainChnl_Rookie (1) triggers the client's level gate.
-                        channels: vec![login::MainChnlInfo {
-                            id: 1,
-                            kind: 0,
-                            name: "Local Channel".into(),
-                            capacity: 100,
-                            players: 1,
-                            dsa_ips: [ip; 3],
-                        }],
-                    }
-                    .frame()?,
-                ])
+                let channels = self.cfg.main_channels().iter().map(|m| self.main_summary(m)).collect();
+                Ok(vec![login::ResMainChnlList { result: err::ZONE_SUCC, channels }.frame()?])
             }
-            lcmd::REQ_DETAILEDMAINCHNLLIST => Ok(vec![login::ResDetailedMainChnlList { result: err::ZONE_SUCC }.frame()?]),
+            C2ZN_ReqDetailedMainChnlList::CMD => {
+                // OnlineRequest_AllSubChannelList (0x15086f4) sends only padding.
+                // OnResAllSubChannelList retries SetChannelInfo after 0x152a1b0
+                // replaces the main-ID directory on ZONE_ERR_SUCC.
+                let _: C2ZN_ReqDetailedMainChnlList = decode(body)?;
+                let mains = self.cfg.main_channels();
+                let detailed_main_chnl_array = mains.iter().map(|m| self.main_details(m)).collect();
+                Ok(vec![login::ResDetailedMainChnlList {
+                    result: err::ZONE_SUCC,
+                    main_chnl_count: mains.len() as i16,
+                    detailed_main_chnl_array,
+                }.frame()?])
+            }
+            C2ZN_ReqSwitchZone::CMD => {
+                // GfxMovie_ChanelList.EnterChannelByIndex uses A12E locally. 0x14c69de
+                // keeps the remote target client-side, 0x1491df0 sends zero IDs.
+                // Success starts another transport (0x1499e90) and A139 (0x149f3f1).
+                // No second zone here. FF12 is a login refusal (0x15151e0).
+                let _: C2ZN_ReqSwitchZone = decode(body)?;
+                Ok(vec![ZN2C_ResSwitchZone { result: err::ZONE_FAIL }.frame()?])
+            }
+            C2ZN_ReqCancelSwitchZone::CMD => {
+                // SwitchZoneTimeOut -> CancelSwitchZone (0x14933a7). No pending transfer.
+                let _: C2ZN_ReqCancelSwitchZone = decode(body)?;
+                Ok(vec![ZN2C_ResCancelSwitchZone { result: err::ZONE_SUCC }.frame()?])
+            }
+            // PH notification senders 0x1493468/0x1493538, 0x14f0505 and
+            // 0x152be97 have no request completion. FF21 updates a room seat
+            // (GfxMovie_MultiPlayerRoom.OnNotifyPlayerUIPanel), not an ACK.
+            C2ZN_NtfAntibotMsg::CMD | C2ZN_NtfClientStat::CMD | C2ZN_NtfUIPanel::CMD => Ok(Vec::new()),
             lcmd::REQ_ZONECHANNEL_LIST => {
-                let main = Reader::new(body).i32().unwrap_or(1);
+                // C2ZN_ReqZoneChannelList.MainChannelId; one ZoneChannelInfo per main channel. Every
+                // main channel points at this zone, so GfxMovie_ChanelList.EnterChannelByIndex sees the
+                // same host and port and sends A12E (switch local channel), not A130 (switch zone).
+                let main = Reader::new(body).i32().unwrap_or(0);
                 let host = self.cfg.server.host;
-                Ok(vec![
-                    login::ResZoneChannelList {
-                        is_last_pkg: true,
-                        zones: vec![login::ZoneChannelInfo {
-                            main_channel_id: if main > 0 { main as u32 } else { 1 },
-                            ipv4: local_ip(host),
-                            domain: host.to_string(),
-                            port: self.cfg.network.zone_port,
-                            channels: vec![login::ChannelInfo {
-                                id: 1,
-                                name: "Local Subchannel".into(),
-                                capacity: 100,
-                                players: 1,
-                                nm_players: 1,
-                                ..Default::default()
-                            }],
-                            false_channels: Vec::new(),
-                        }],
-                    }
-                    .frame()?,
-                ])
+                let all = self.cfg.main_channels();
+                let pick: Vec<_> = all.iter().filter(|m| i32::from(m.id) == main).collect();
+                let pick = if pick.is_empty() { all.iter().collect() } else { pick };
+                let zones = pick
+                    .into_iter()
+                    .map(|m| login::ZoneChannelInfo {
+                        main_channel_id: u32::from(m.id),
+                        ipv4: local_ip(host),
+                        domain: host.to_string(),
+                        port: self.cfg.network.zone_port,
+                        channels: m
+                            .subs
+                            .iter()
+                            .map(|(id, name)| {
+                                let players = self.channel_players(*id);
+                                login::ChannelInfo { id: *id, name: name.clone(), capacity: m.sub_capacity, players, nm_players: players, ..Default::default() }
+                            })
+                            .collect(),
+                        false_channels: Vec::new(),
+                    })
+                    .collect();
+                Ok(vec![login::ResZoneChannelList { is_last_pkg: true, zones }.frame()?])
             }
             lcmd::REQ_PLMATCHSEASONTIME => Ok(vec![login::ResPlMatchSeasonTime::default().frame()?]),
             lcmd::REQ_CLMATCHSEASONTIME => Ok(vec![login::ResClMatchSeasonTime::default().frame()?]),
@@ -256,8 +376,11 @@ impl ZoneService {
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
             other if crate::records::RECORDS_HANDLED.contains(&other) => self.handle_record(c, req),
             other if crate::match_results::MATCH_RESULTS_HANDLED.contains(&other) => self.handle_match_results(c, req),
+            other if crate::rooms::room_extras::ROOM_EXTRAS_HANDLED.contains(&other) => self.handle_room_extras(c, req),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
+            other if crate::achievements::ACHIEVEMENT_HANDLED.contains(&other) => self.handle_achievement(c, req),
+            other if crate::missions::MISSION_HANDLED.contains(&other) => self.handle_mission(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             other if crate::chat::CHAT_HANDLED.contains(&other) => self.handle_chat(c, req),
             other if crate::mail::MAIL_HANDLED.contains(&other) => self.handle_mail(c, req),
@@ -344,6 +467,14 @@ pub fn geo_reply(host: Ipv4Addr, zone_port: u16, req: &ClientFrame) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_directory_labels_preserve_suffixes_and_fit_the_wire() {
+        assert_eq!(channel_label("Line 003 East", 1), ("Line 00% East".into(), 3));
+        assert_eq!(channel_label("Channel 2", 1), ("Channel ".into(), 2));
+        assert_eq!(channel_label("Public", 4), ("Public ".into(), 4));
+        assert_eq!(channel_label(&"A".repeat(31), 3), ("A".repeat(31), 3));
+    }
 
     #[test]
     fn nickname_rules_match_python() {

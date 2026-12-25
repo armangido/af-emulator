@@ -4,6 +4,7 @@
 //! to send back, in order. It is transport-agnostic: the TGame TCP framing/crypto port feeds it
 //! decrypted frames and encrypts what it returns.
 
+pub mod achievements;
 pub mod boot;
 pub mod chat;
 pub mod clans;
@@ -11,6 +12,7 @@ pub mod friends;
 pub mod lobby;
 pub mod mail;
 mod match_results;
+pub mod missions;
 mod records;
 pub mod net;
 pub mod rooms;
@@ -47,6 +49,7 @@ pub type Result<T> = std::result::Result<T, ZoneError>;
 pub struct ZoneSession {
     pub ids: GidSpace,
     pub state: PlayerState,
+    mission_day: i64,
 }
 
 pub struct ZoneService {
@@ -63,6 +66,9 @@ pub struct ZoneService {
     pub pending: friends::Pending,
     /// Connected players whose profile has published their mailbox.
     mail_ready: std::collections::HashSet<u32>,
+    /// The sub-channel each connected player last switched to (A12E).
+    pub channel_of: std::collections::HashMap<u32, u32>,
+    mission_since: std::collections::HashMap<u32, i64>,
 }
 
 fn system_now() -> i64 {
@@ -86,7 +92,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default() }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default(), mission_since: Default::default() }
     }
 
     pub(crate) fn now(&self) -> i64 {
@@ -116,7 +122,7 @@ impl ZoneService {
         if !expired.is_empty() || bag_fix > 0 {
             self.store.save_player(&state, &[], "login-normalize")?;
         }
-        Ok(ZoneSession { ids: GidSpace { template_uin: template, session_uin: uin }, state })
+        Ok(ZoneSession { ids: GidSpace { template_uin: template, session_uin: uin }, state, mission_day: now.div_euclid(86_400) })
     }
 
     /// Frames for the login inventory publish: A006 chunks, wallet refresh, Consumer List replay.
@@ -252,6 +258,7 @@ impl ZoneService {
                 PropNotifyCmd::LegacyA00a => frames.push(AppFrame::zone(cmd::NTF_UPDATEPLAYERPROPERTY, NtfPropOperation(wire).to_bytes()?)),
                 PropNotifyCmd::None => {}
             }
+            frames.extend(self.storage_achievement(&s.state)?);
         }
         Ok(frames)
     }
@@ -283,6 +290,7 @@ impl ZoneService {
         ];
         frames.extend(self.update_frames(s, update_reason::RENEW, update_op::MOD, &props, out.cost)?);
         frames.extend(self.moneyflow_frames(s, &out.moneyflow)?);
+        frames.extend(self.spending_achievements(s.state.uin)?);
         Ok(frames)
     }
 
@@ -325,6 +333,7 @@ impl ZoneService {
         let props: Vec<Prop> = s.state.prop(r.gid).cloned().into_iter().collect();
         frames.extend(self.update_frames(s, update_reason::ADDAVAILD, update_op::MOD, &props, out.cost)?);
         frames.extend(self.moneyflow_frames(s, &out.moneyflow)?);
+        frames.extend(self.spending_achievements(s.state.uin)?);
         Ok(frames)
     }
 
@@ -380,6 +389,8 @@ impl ZoneService {
         let mut frames = vec![res.frame()?];
         frames.extend(self.update_frames(s, update_reason::BUY, update_op::ADD, &new_props, out.cost)?);
         frames.extend(self.moneyflow_frames(s, &out.moneyflow)?);
+        frames.extend(self.storage_achievement(&s.state)?);
+        frames.extend(self.spending_achievements(s.state.uin)?);
         Ok(frames)
     }
 

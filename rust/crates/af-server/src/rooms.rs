@@ -4,9 +4,13 @@
 //! metalib does not say, and is therefore inferred, is marked as such below:
 //! * the order A10B then A105 after a create (the Python server found it live; A106 alone was
 //!   ignored by the creator);
-//! * seat layout: fighter seats `0..FighterCapacity`, the first half is camp 1 and the second
-//!   half camp 0 (Python live notes: the creator in seat 0 is camp 1), observers after them;
+//! * first-free ordering inside each camp, observer placement and rounding odd capacities
+//!   towards camp 1. The two banks of 16 are from PH's CheckCampPlayerCount.
+//! * Direct cross-channel room entry uses A12E admission rules, transferring
+//!   membership only when a seat is available. See GfxMovie_QuickGame.
 //! * `ZN2C_NtfSetReady.ReadyState` carries the `EPlayerState_*` value.
+
+pub(crate) mod room_extras;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -15,6 +19,7 @@ use af_proto::ids::err;
 use af_proto::login::wire_ip;
 use af_proto::match_results::ZN2C_NtfSyncMatchRoomState;
 use af_proto::room::{cmd, player, room_err, *};
+use af_proto::room_extras::ZN2C_ResSetMatchSettings;
 use af_proto::{Message, TdrStruct};
 use af_tdr::frame::{AppFrame, ClientFrame};
 
@@ -61,13 +66,15 @@ pub struct Room {
     pub observer_capacity: u8,
     pub members: Vec<Member>,
     pub playing: bool,
+    /// The sub-channel it was created in; the room list shows each sub-channel's own rooms.
+    pub sub_channel: u32,
     /// Keys of the running match when join tickets are on.
     pub tickets: Option<MatchTickets>,
 }
 
 impl Room {
     fn fighters(&self) -> u8 {
-        self.members.iter().filter(|m| m.seat >= 0 && (m.seat as u8) < self.fighter_capacity).count() as u8
+        self.members.iter().filter(|m| self.is_fighter(m.seat)).count() as u8
     }
 
     fn observers(&self) -> u8 {
@@ -101,20 +108,31 @@ impl Room {
         range.into_iter().find(|&s| self.seat_free(s))
     }
 
-    /// Seat for a newcomer: a fighter seat, else an observer seat.
-    fn free_seat(&self) -> Option<i16> {
-        let f = i16::from(self.fighter_capacity);
-        self.free_in(0..f).or_else(|| self.free_in(f..f + i16::from(self.observer_capacity)))
-    }
-
-    /// Fighter seats of a camp (inferred: camp 1 is the first half).
+    // GfxMovie_MultiPlayerRoom.CheckCampPlayerCount and TGame.exe 0x152b690:
+    // each 16-seat bank begins with half the fighters. TGOnlineMultiGameRoom.
+    // TGOnlineDelegateHandler_NotifyStartMatch passes Team=1 for seats 0..15, else 0.
     fn camp_seats(&self, camp: u8) -> std::ops::Range<i16> {
         let f = i16::from(self.fighter_capacity);
-        let half = f / 2;
-        if half == 0 {
-            return 0..f;
+        if camp == 1 { 0..(f + 1) / 2 } else { 16..16 + f / 2 }
+    }
+
+    fn is_fighter(&self, seat: i16) -> bool {
+        self.camp_seats(1).contains(&seat) || self.camp_seats(0).contains(&seat)
+    }
+
+    fn free_fighter(&self) -> Option<i16> {
+        self.free_in(self.camp_seats(1)).or_else(|| self.free_in(self.camp_seats(0)))
+    }
+
+    fn free_observer(&self) -> Option<i16> {
+        if self.observers() >= self.observer_capacity {
+            return None;
         }
-        if camp == 1 { 0..half } else { half..f }
+        self.free_in(self.camp_seats(1).end..16).or_else(|| self.free_in(self.camp_seats(0).end..32))
+    }
+
+    fn free_seat(&self) -> Option<i16> {
+        self.free_fighter().or_else(|| self.free_observer())
     }
 
     fn player_info(&self, m: &Member) -> MatchRoomPlayerInfo {
@@ -133,9 +151,11 @@ impl Room {
             room_id: self.id,
             display_id: display_id(self.id),
             qq_talk_room_id: 0,
-            sub_channel_id: 1,
+            sub_channel_id: self.sub_channel,
             name: self.name.clone(),
-            settings: self.settings.clone(),
+            // A105 installs SubChannelId (0x15439cb) and MatchSettings.Flags
+            // (0x153d715). GfxMovie_MultiPlayerRoom.SetRoomInfoShow reads LOCKED.
+            settings: self.list_settings(),
             fighter_capacity: self.fighter_capacity,
             observer_capacity: self.observer_capacity,
             fighter_count: self.fighters(),
@@ -151,7 +171,7 @@ impl Room {
             qq_talk_room_id: 0,
             name: self.name.clone(),
             owner_name: self.member(self.owner).map(|m| m.nickname.clone()).unwrap_or_default(),
-            settings: self.settings.clone(),
+            settings: self.list_settings(),
             fighter_capacity: self.fighter_capacity,
             observer_capacity: self.observer_capacity,
             fighter_count: self.fighters(),
@@ -217,7 +237,7 @@ impl Rooms {
         Some((id, seat, room.waiting_if_empty_match()))
     }
 
-    fn create(&mut self, owner: u32, nickname: String, req: ReqCreateMatchRoom) -> &Room {
+    fn create(&mut self, owner: u32, nickname: String, sub_channel: u32, req: ReqCreateMatchRoom) -> &Room {
         self.next_id += 1;
         let id = self.next_id;
         let room = Room {
@@ -230,10 +250,29 @@ impl Rooms {
             observer_capacity: req.observer_capacity.min(32 - req.fighter_capacity.clamp(1, 32)),
             members: vec![Member { uin: owner, nickname, seat: 0, state: player::STATE_UNREADY }],
             playing: false,
+            sub_channel,
             tickets: None,
         };
         self.by_uin.insert(owner, id);
         self.rooms.entry(id).or_insert(room)
+    }
+
+    // GfxMovie_MultiPlayerRoom.OnOwnerChanged and TGame.exe 0x1533870
+    // refresh both seats. Only the new owner installs CurPassword.
+    fn change_owner(&mut self, id: u64, old_seat: i16, next: u32, caller: Option<u32>) -> Result<AppFrame> {
+        let room = self.rooms.get_mut(&id).expect("indexed room");
+        let new_seat = room.member(next).expect("new owner in room").seat;
+        let mut notice = NtfChangeMatchRoomOwner { old_seat, new_seat, password: String::new() };
+        let public = notice.frame()?;
+        notice.password.clone_from(&room.password);
+        let private = notice.frame()?;
+        room.owner = next;
+        let others: Vec<_> = room.members.iter().map(|m| m.uin).filter(|&u| Some(u) != caller && u != next).collect();
+        self.push(next, private);
+        for u in others {
+            self.push(u, public.clone());
+        }
+        Ok(public)
     }
 
     /// Remove `uin` from its room. Tells the others (A109, and A10C if the owner left) and
@@ -247,22 +286,23 @@ impl Rooms {
             self.rooms.remove(&id);
             return Ok(Some(id));
         }
-        let mut frames = vec![NtfLeaveMatchRoom { seat_index: gone.seat, reason }.frame()?];
-        if room.owner == uin {
-            let next = room.members[0].clone();
-            room.owner = next.uin;
-            frames.push(NtfChangeMatchRoomOwner { old_seat: gone.seat, new_seat: next.seat, password: room.password.clone() }.frame()?);
+        let leave = NtfLeaveMatchRoom { seat_index: gone.seat, reason }.frame()?;
+        let successor = (room.owner == uin).then(|| room.members[0].uin);
+        // A122 bit 0 selects the room state (TGame.exe 0x15346d0).
+        let waiting = room.waiting_if_empty_match();
+        self.notify(id, None, &leave);
+        if let Some(next) = successor {
+            self.change_owner(id, gone.seat, next, None)?;
         }
-        // Inferred for a zone disconnect or room leave. A122's bit 0 selects the room state
-        // (TGame.exe 0x15346d0, GfxMovie_MultiPlayerRoom.OnNotifyMatchRoomState).
-        if room.waiting_if_empty_match() {
-            frames.push(ZN2C_NtfSyncMatchRoomState { room_flags: 0 }.frame()?);
-        }
-        for f in frames {
-            self.notify(id, None, &f);
+        if waiting {
+            self.notify(id, None, &ZN2C_NtfSyncMatchRoomState { room_flags: 0 }.frame()?);
         }
         Ok(Some(id))
     }
+}
+
+fn main_for_sub(mains: &[af_config::MainChannel], sub: u32) -> Option<&af_config::MainChannel> {
+    mains.iter().find(|m| m.subs.iter().any(|s| s.0 == sub))
 }
 
 impl ZoneService {
@@ -315,7 +355,7 @@ impl ZoneService {
                     return None;
                 }
             };
-            let observer = m.seat >= i16::from(room.fighter_capacity);
+            let observer = !room.is_fighter(m.seat);
             players.push(Entry {
                 uin: m.uin,
                 name: m.nickname.clone(),
@@ -339,6 +379,8 @@ impl ZoneService {
 
     /// A zone connection for `uin` is up.
     pub fn on_connect(&mut self, uin: u32) {
+        let now = self.now();
+        self.mission_since.entry(uin).or_insert(now);
         if self.online.insert(uin)
             && let Err(e) = self.announce_presence(uin, af_proto::friend::EFST_LOGIN)
         {
@@ -346,9 +388,51 @@ impl ZoneService {
         }
     }
 
+    /// The sub-channel `uin` is in: the last one it switched to, or the first configured one.
+    pub fn player_channel(&self, uin: u32) -> u32 {
+        self.channel_of.get(&uin).copied().unwrap_or_else(|| self.cfg.main_channels().first().and_then(|m| m.subs.first()).map_or(1, |s| s.0))
+    }
+
+    /// Connected players who switched to sub-channel `id`.
+    pub fn channel_players(&self, id: u32) -> u32 {
+        self.channel_of.iter().filter(|(u, c)| **c == id && self.online.contains(u)).count() as u32
+    }
+
+    /// A12E. Result codes are the client's own (`ZONE_FAIL_CHANNEL_*`, shown by
+    /// GfxMovie_ChanelRoomList.OnResponseSwitchChannel). The client checks the rank ranges of
+    /// rookie/master/expert channels itself (`OnCheckPlayerEnterMainChannel`) with its own table,
+    /// so the server does not repeat that check.
+    fn channel_admission(&self, uin: u32, main: &af_config::MainChannel, sub: u32) -> Result<u16> {
+        if self.channel_of.get(&uin) == Some(&sub) {
+            return Ok(err::ZONE_SUCC);
+        }
+        if self.channel_players(sub) >= main.sub_capacity {
+            return Ok(room_err::CHANNEL_FULL);
+        }
+        if main.kind == af_config::MainChannelType::Clan && self.store.clan_of(uin)?.is_none() {
+            return Ok(room_err::CHANNEL_NOT_JOIN_CLAN);
+        }
+        Ok(err::ZONE_SUCC)
+    }
+
+    fn switch_channel(&mut self, uin: u32, sub: u32) -> Result<u16> {
+        let mains = self.cfg.main_channels();
+        let Some(main) = main_for_sub(&mains, sub) else { return Ok(room_err::CHANNEL_BADID) };
+        let result = self.channel_admission(uin, main, sub)?;
+        if result == err::ZONE_SUCC {
+            self.channel_of.insert(uin, sub);
+        }
+        Ok(result)
+    }
+
     /// Drop a disconnected player from their room.
     pub fn on_disconnect(&mut self, uin: u32) {
+        if let Err(e) = self.mission_disconnect(uin) {
+            eprintln!("[af-server] mission checkpoint failed: {e}");
+        }
+        self.mission_since.remove(&uin);
         self.mail_ready.remove(&uin);
+        self.channel_of.remove(&uin);
         if self.online.remove(&uin)
             && let Err(e) = self.announce_presence(uin, af_proto::friend::EFST_LOGOUT)
         {
@@ -374,24 +458,30 @@ impl ZoneService {
         match req.frame.cmd {
             cmd::REQ_SWITCHLOCALCHANNEL => {
                 let r: ReqSwitchLocalChannel = decode(body)?;
-                // One sub-channel per main channel; any request lands in sub-channel 1.
-                let sub = if r.0 == 0 || r.0 == u32::MAX { 1 } else { r.0 };
-                eprintln!("[af-server] A12E uin={uin} sub_channel={:#x} -> {sub}", r.0);
-                Ok(vec![ResSwitchLocalChannel { result: err::ZONE_SUCC, sub_channel_id: sub }.frame()?])
+                let result = self.switch_channel(uin, r.0)?;
+                let now = self.player_channel(uin);
+                eprintln!("[af-server] A12E uin={uin} sub_channel={} => {result:#06x} (now in {now})", r.0);
+                Ok(vec![ResSwitchLocalChannel { result, sub_channel_id: if result == err::ZONE_SUCC { r.0 } else { now } }.frame()?])
             }
             cmd::REQ_MATCHROOMLIST => {
                 let r: ReqMatchRoomList = decode(body)?;
+                let channel = self.player_channel(uin);
                 let start = usize::try_from(r.start_index).unwrap_or(0);
                 let count = usize::try_from(r.room_count).unwrap_or(32).clamp(1, 32);
-                let all: Vec<&Room> = self
+                let rooms: Vec<BasicMatchRoomInfo> = self
                     .rooms
                     .rooms
                     .values()
+                    .filter(|room| room.sub_channel == channel)
                     .filter(|room| r.filter.mode_id <= 0 || room.settings.mode_id == r.filter.mode_id)
                     .filter(|room| r.filter.map_id <= 0 || room.settings.map_id == r.filter.map_id)
+                    .skip(start)
+                    .take(count)
+                    .map(|room| room.basic())
                     .collect();
-                let rooms = all.iter().skip(start).take(count).map(|room| room.basic()).collect();
-                Ok(vec![ResMatchRoomList { result: err::ZONE_SUCC, total_room_num: all.len() as i16, rooms }.frame()?])
+                // GfxMovie_ChanelRoomList.ReqRoomListByTimer polls every 4s. Even
+                // an empty snapshot must clear (0x152217d) and redraw (0x15226a9).
+                Ok(vec![ResMatchRoomList { result: err::ZONE_SUCC, flags: ROOM_LIST_FIRST | ROOM_LIST_LAST, rooms }.frame()?])
             }
             cmd::REQ_CREATEMATCHROOM => {
                 let r: ReqCreateMatchRoom = decode(body)?;
@@ -400,7 +490,8 @@ impl ZoneService {
                     "[af-server] A10A uin={uin} name={:?} mode={:#x} map={} {:?} fighters={} observers={}",
                     r.name, r.settings.mode_id, r.settings.map_id, r.settings.map_string, r.fighter_capacity, r.observer_capacity
                 );
-                let info = self.rooms.create(uin, nickname, r).info();
+                let channel = self.player_channel(uin);
+                let info = self.rooms.create(uin, nickname, channel, r).info();
                 out.push(ResCreateMatchRoom(err::ZONE_SUCC).frame()?);
                 out.push(ResEnterMatchRoom { result: err::ZONE_SUCC, room: info }.frame()?);
                 Ok(out)
@@ -416,18 +507,19 @@ impl ZoneService {
                 let settings = MatchSettings::decode(&mut rd).unwrap_or_default();
                 let fighters = rd.u8().unwrap_or(8);
                 let observers = rd.u8().unwrap_or(0);
+                let channel = self.player_channel(uin);
                 let found = self
                     .rooms
                     .rooms
                     .values()
-                    .find(|room| room.password.is_empty() && room.settings.mode_id == settings.mode_id && room.free_seat().is_some() && room.member(uin).is_none())
+                    .find(|room| room.sub_channel == channel && room.password.is_empty() && room.settings.mode_id == settings.mode_id && room.free_seat().is_some() && room.member(uin).is_none())
                     .map(|room| room.id);
                 match found {
                     Some(id) => self.enter(uin, nickname, id, None),
                     None => {
                         let mut out = self.leave_first(uin)?;
                         let req = ReqCreateMatchRoom { name, settings, fighter_capacity: fighters, observer_capacity: observers, password: String::new(), game_server: GameServerInfo::default() };
-                        let info = self.rooms.create(uin, nickname, req).info();
+                        let info = self.rooms.create(uin, nickname, channel, req).info();
                         out.push(ResEnterMatchRoom { result: err::ZONE_SUCC, room: info }.frame()?);
                         Ok(out)
                     }
@@ -469,15 +561,21 @@ impl ZoneService {
             }
             cmd::REQ_SETMATCHSETTINGS => {
                 let r: ReqSetMatchSettings = decode(body)?;
-                let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(Vec::new()) };
+                // GfxMovie_MultiPlayerRoom.RequestRoomSettingsChange is host-only.
+                // A330 restores the authoritative settings on failure (TGame.exe
+                // 0x1536310, OnResSetMatchSettings). A11F drives OnRoomSettingsReturn.
+                let Some(&id) = self.rooms.by_uin.get(&uin) else {
+                    return Ok(vec![ZN2C_ResSetMatchSettings { result: room_err::BADROOMID, ..Default::default() }.frame()?]);
+                };
                 let room = self.rooms.rooms.get_mut(&id).expect("indexed room");
                 if room.owner != uin {
-                    return Ok(Vec::new());
+                    return Ok(vec![ZN2C_ResSetMatchSettings { result: err::ZONE_FAIL, match_settings: room.settings.clone() }.frame()?]);
                 }
-                room.settings = r.0.clone();
-                let ntf = NtfSetMatchSettings(r.0).frame()?;
+                let response = ZN2C_ResSetMatchSettings { result: err::ZONE_SUCC, match_settings: r.0.clone() }.frame()?;
+                let ntf = NtfSetMatchSettings(r.0.clone()).frame()?;
+                room.settings = r.0;
                 self.rooms.notify(id, Some(uin), &ntf);
-                Ok(vec![ntf])
+                Ok(vec![response, ntf])
             }
             cmd::REQ_STARTMATCH => {
                 let Some(&id) = self.rooms.by_uin.get(&uin) else { return Ok(vec![ResStartMatch(room_err::BADROOMID).frame()?]) };
@@ -560,7 +658,18 @@ impl ZoneService {
             return Ok((Vec::new(), if p.is_empty() { room_err::ROOM_NEED_PWD } else { room_err::ROOM_PWD_ERROR }, None));
         }
         let Some(seat) = room.free_seat() else { return Ok((Vec::new(), room_err::CHANNEL_ROOM_FULL, None)) };
+        // GfxMovie_QuickGame.QuickGameNeedChangeChannel tests *equality*.
+        // A different local sub-channel can go directly to A103. Recheck
+        // capacity and clan access before leaving the old room.
+        let sub = room.sub_channel;
+        let mains = self.cfg.main_channels();
+        let Some(main) = main_for_sub(&mains, sub) else { return Ok((Vec::new(), room_err::CHANNEL_BADID, None)) };
+        let result = self.channel_admission(uin, main, sub)?;
+        if result != err::ZONE_SUCC {
+            return Ok((Vec::new(), result, None));
+        }
         let out = self.leave_first(uin)?;
+        self.channel_of.insert(uin, sub);
         let room = self.rooms.rooms.get_mut(&id).expect("room checked above");
         let member = Member { uin, nickname, seat, state: player::STATE_UNREADY };
         let ntf = NtfEnterMatchRoom(room.player_info(&member)).frame()?;
@@ -602,30 +711,39 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 mod tests {
     use super::*;
     use af_tdr::frame::ClientFrame;
+    use af_proto::login::cmd as lcmd;
 
-    fn svc(ds: &str) -> ZoneService {
+    pub(super) fn svc(ds: &str) -> ZoneService {
         let cfg = af_config::ServerToml::parse(&format!("[game]\nverify_protocol = \"off\"\n[server]\nhost = \"10.0.0.2\"\n{ds}")).unwrap();
         let catalog = af_catalog::Catalog::from_plaintext(crate::tests::ITEMS, crate::tests::COMMS).unwrap();
         ZoneService::new(cfg, catalog, af_store::Store::in_memory().unwrap())
     }
 
-    fn player(z: &mut ZoneService, uin: u32, nick: &str) -> Client {
+    pub(super) fn player(z: &mut ZoneService, uin: u32, nick: &str) -> Client {
         let mut c = Client::new(uin);
+        z.on_connect(uin);
         z.ensure_session(&mut c).unwrap();
         c.session.as_mut().unwrap().state.nickname = Some(nick.into());
         c
     }
 
-    fn send<M: TdrStruct>(z: &mut ZoneService, c: &mut Client, cmd: u16, m: &M) -> Vec<AppFrame> {
+    pub(super) fn send<M: TdrStruct>(z: &mut ZoneService, c: &mut Client, cmd: u16, m: &M) -> Vec<AppFrame> {
         let req = ClientFrame { seq: 1, frame: AppFrame::zone(cmd, m.to_bytes().unwrap()) };
         z.handle_client(c, &req).unwrap()
     }
 
-    fn cmds(f: &[AppFrame]) -> Vec<u16> {
+    fn send_i32(z: &mut ZoneService, c: &mut Client, cmd: u16, v: i32) -> Vec<AppFrame> {
+        let mut w = af_tdr::Writer::new();
+        w.i32(v);
+        let req = ClientFrame { seq: 1, frame: AppFrame::zone(cmd, w.into_bytes()) };
+        z.handle_client(c, &req).unwrap()
+    }
+
+    pub(super) fn cmds(f: &[AppFrame]) -> Vec<u16> {
         f.iter().map(|f| f.cmd).collect()
     }
 
-    fn create(z: &mut ZoneService, c: &mut Client) -> u64 {
+    pub(super) fn create(z: &mut ZoneService, c: &mut Client) -> u64 {
         let req = ReqCreateMatchRoom {
             name: "room".into(),
             settings: MatchSettings { mode_id: 2, map_id: 22, ..Default::default() },
@@ -643,12 +761,61 @@ mod tests {
     }
 
     #[test]
-    fn switch_channel_answers_with_sub_channel_1() {
+    fn channels_come_from_server_toml_and_split_the_room_list() {
+        let mut z = svc("[[channels]]\nname = \"Normal\"\nsub_channels = [\"One\", \"Two\"]\nsub_capacity = 1\n[[channels]]\nname = \"Clans\"\ntype = \"clan\"\nsub_channels = [\"Clan 1\"]\n");
+        let mut a = player(&mut z, 10001, "Ana");
+        let mut b = player(&mut z, 10002, "Ben");
+        let switch = |z: &mut ZoneService, c: &mut Client, sub: u32| {
+            let out = send(z, c, cmd::REQ_SWITCHLOCALCHANNEL, &ReqSwitchLocalChannel(sub));
+            let r = ResSwitchLocalChannel::from_bytes(&out[0].body).unwrap();
+            (r.result, r.sub_channel_id)
+        };
+        // Sub-channel IDs run across main channels: One = 1, Two = 2, Clan 1 = 3.
+        assert_eq!(switch(&mut z, &mut a, 1), (err::ZONE_SUCC, 1));
+        assert_eq!(switch(&mut z, &mut b, 1), (room_err::CHANNEL_FULL, 1), "one player per sub-channel here");
+        assert_eq!(switch(&mut z, &mut b, 9), (room_err::CHANNEL_BADID, 1));
+        assert_eq!(switch(&mut z, &mut b, 3), (room_err::CHANNEL_NOT_JOIN_CLAN, 1));
+        assert_eq!(switch(&mut z, &mut b, 2), (err::ZONE_SUCC, 2));
+
+        // A room lives in its creator's sub-channel.
+        let id = create(&mut z, &mut a);
+        let list = |z: &mut ZoneService, c: &mut Client| {
+            let out = send(z, c, cmd::REQ_MATCHROOMLIST, &ReqMatchRoomList { room_count: 20, ..Default::default() });
+            ResMatchRoomList::from_bytes(&out[0].body).unwrap()
+        };
+        let other = list(&mut z, &mut b);
+        assert_eq!((other.flags, other.rooms.len()), (ROOM_LIST_FIRST | ROOM_LIST_LAST, 0), "an empty list still redraws");
+        let own = list(&mut z, &mut a);
+        assert_eq!((own.rooms.len(), own.rooms[0].id), (1, id));
+        assert_eq!(z.rooms.room_of(10001).unwrap().info().sub_channel_id, 1);
+
+        // The channel lists count the players in each sub-channel.
+        let out = send_i32(&mut z, &mut b, lcmd::REQ_ZONECHANNEL_LIST, 1);
+        let zones = af_proto::login::ResZoneChannelList::from_bytes(&out[0].body).unwrap().zones;
+        assert_eq!(zones.len(), 1);
+        let subs: Vec<(u32, &str, u32)> = zones[0].channels.iter().map(|c| (c.id, c.name.as_str(), c.players)).collect();
+        assert_eq!(subs, [(1, "One", 1), (2, "Two", 1)]);
+        let out = send_i32(&mut z, &mut b, lcmd::REQ_MAINCHNLLIST, 0);
+        let mains = af_proto::login::ResMainChnlList::from_bytes(&out[0].body).unwrap().channels;
+        let mains: Vec<(u16, u16, &str, u32)> = mains.iter().map(|m| (m.id, m.kind, m.name.as_str(), m.players)).collect();
+        assert_eq!(mains, [(1, 2, "Normal", 2), (2, 4, "Clans", 0)]);
+
+        // Leaving the game frees the place in the sub-channel.
+        z.on_disconnect(10001);
+        let mut c = player(&mut z, 10003, "Cy");
+        assert_eq!(switch(&mut z, &mut c, 1), (err::ZONE_SUCC, 1));
+    }
+
+    #[test]
+    fn default_channels_are_one_main_with_two_subs() {
         let mut z = svc("");
         let mut a = player(&mut z, 10001, "Ana");
-        let out = send(&mut z, &mut a, cmd::REQ_SWITCHLOCALCHANNEL, &ReqSwitchLocalChannel(u32::MAX));
-        let r = ResSwitchLocalChannel::from_bytes(&out[0].body).unwrap();
-        assert_eq!((out[0].cmd, r.result, r.sub_channel_id), (cmd::RES_SWITCHLOCALCHANNEL, err::ZONE_SUCC, 1));
+        let out = send_i32(&mut z, &mut a, lcmd::REQ_ZONECHANNEL_LIST, 1);
+        let zones = af_proto::login::ResZoneChannelList::from_bytes(&out[0].body).unwrap().zones;
+        let subs: Vec<(u32, &str)> = zones[0].channels.iter().map(|c| (c.id, c.name.as_str())).collect();
+        assert_eq!(subs, [(1, "Channel 1"), (2, "Channel 2")]);
+        assert_eq!((zones[0].domain.as_str(), zones[0].port), ("10.0.0.2", z.cfg.network.zone_port));
+        assert_eq!(z.player_channel(10001), 1, "before any switch a player is in the first sub-channel");
     }
 
     #[test]
@@ -660,7 +827,7 @@ mod tests {
 
         let out = send(&mut z, &mut b, cmd::REQ_MATCHROOMLIST, &ReqMatchRoomList { room_count: 10, ..Default::default() });
         let list = ResMatchRoomList::from_bytes(&out[0].body).unwrap();
-        assert_eq!((list.total_room_num, list.rooms[0].id, list.rooms[0].owner_name.as_str()), (1, id, "Ana"));
+        assert_eq!((list.flags, list.rooms[0].id, list.rooms[0].owner_name.as_str()), (ROOM_LIST_FIRST | ROOM_LIST_LAST, id, "Ana"));
 
         let out = send(&mut z, &mut b, cmd::REQ_ENTERMATCHROOMBYID, &ReqEnterMatchRoomById { room_id: id, ..Default::default() });
         let res = ResEnterMatchRoom::from_bytes(&out[0].body).unwrap();
@@ -880,6 +1047,6 @@ mod tests {
         let out = send(&mut z, &mut a, cmd::REQ_CHANGEMATCHROOMCAMP, &ReqChangeMatchRoomCamp(0));
         assert_eq!(cmds(&out), [cmd::RES_CHANGEMATCHROOMCAMP, cmd::NTF_CHANGEMATCHROOMCAMP]);
         let n = NtfChangeMatchRoomCamp::from_bytes(&out[1].body).unwrap();
-        assert_eq!((n.old_seat, n.new_seat), (0, 4));
+        assert_eq!((n.old_seat, n.new_seat), (0, 16));
     }
 }
