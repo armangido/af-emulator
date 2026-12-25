@@ -16,6 +16,7 @@
 //!   who made it.
 
 pub mod extra;
+pub mod groups;
 
 use std::collections::HashSet;
 
@@ -47,15 +48,12 @@ pub const CLAN_HANDLED: &[u16] = &[
     C2ZN_ReqPromoteClanPlayer::CMD,
     C2ZN_ReqDemoteClanPlayer::CMD,
     C2ZN_NtfQuitClan::CMD,
-    C2ZN_ReqTransferAdmin::CMD,
     C2ZN_ReqClanPost::CMD,
     C2ZN_ReqUpdateClanPost::CMD,
     C2ZN_ReqDismissClan::CMD,
     C2ZN_ReqCancelDismissClan::CMD,
     C2ZN_ReqPlayerClanName::CMD,
     C2ZN_ReqModClanIntroduction::CMD,
-    C2ZN_ReqSubteams::CMD,
-    C2ZN_ReqClanGroupList::CMD,
     C2ZN_ReqClanBadge::CMD,
     C2ZN_ReqClanBadgeList::CMD,
     C2ZN_ReqClanMsg::CMD,
@@ -100,6 +98,7 @@ impl ZoneService {
             last_login_date: TdrDateTime::from_unix_utc(if self.online.contains(&m.uin) { now } else { m.joined_at }),
             join_clan_time: TdrDateTime::from_unix_utc(m.joined_at),
             muzzled: u8::from(m.muzzled),
+            team_id: m.team_id, group_id: m.group_id, group_role: m.group_role,
             prestige_level: 1,
             ..Default::default()
         }
@@ -173,6 +172,7 @@ impl ZoneService {
             role: clan_role::PLAYER,
             joined_at: self.now(),
             muzzled: false,
+            team_id: 0, group_id: 0, group_role: 0,
         }
     }
 
@@ -529,6 +529,8 @@ impl ZoneService {
                 let result = match mine {
                     None => clan_err::NO_CLAN,
                     Some((id, clan_role::CAPTAIN)) if self.store.clan_member_count(id)? > 1 => clan_err::NO_PRIORITY,
+                    // NOT DERIVED: no return path for live stock. Avoid discarding donated items.
+                    Some((id, clan_role::CAPTAIN)) if !self.store.clan_stock(id, now)?.is_empty() => clan_err::FAIL,
                     Some((id, role)) => {
                         let me = self.member_of(id, uin)?.unwrap_or_else(|| self.me(c));
                         if role == clan_role::CAPTAIN {
@@ -541,30 +543,6 @@ impl ZoneService {
                     }
                 };
                 one(&|| Ok(ZN2C_ResQuitClan { result }.frame()?))
-            }
-            C2ZN_ReqTransferAdmin::CMD => {
-                let r: C2ZN_ReqTransferAdmin = decode(body)?;
-                let who = uin32(r.receiver_uin);
-                let error_code = match mine {
-                    Some((id, clan_role::CAPTAIN)) => {
-                        if !self.store.clan_code_matches(id, &r.safe_code)? {
-                            clan_err::SAFECODE_ERROR
-                        } else if let Some(t) = self.member_of(id, who)?.filter(|t| t.uin != uin) {
-                            self.store.set_clan_role(who, clan_role::CAPTAIN)?;
-                            self.store.set_clan_role(uin, clan_role::VICECAPTAIN)?;
-                            self.store.set_clan_captain(id, who)?;
-                            let t = ClanMember { role: clan_role::CAPTAIN, ..t };
-                            let me = ClanMember { role: clan_role::VICECAPTAIN, ..self.member_of(id, uin)?.unwrap_or_else(|| self.me(c)) };
-                            self.refresh_members(id, refresh::TRANSFERADMIN, &t, Some(&me), &[])?;
-                            clan_err::SUCC
-                        } else {
-                            clan_err::FAIL
-                        }
-                    }
-                    Some(_) => clan_err::NO_PRIORITY,
-                    None => clan_err::NO_CLAN,
-                };
-                one(&|| Ok(ZN2C_ResTransferAdmin { receiver_uin: r.receiver_uin, error_code }.frame()?))
             }
             C2ZN_ReqClanPost::CMD => {
                 let res = match mine.map(|(id, _)| self.store.clan(id)).transpose()?.flatten() {
@@ -609,6 +587,9 @@ impl ZoneService {
                     Some((id, clan_role::CAPTAIN)) => {
                         if !self.store.clan_code_matches(id, &r.safe_code)? {
                             clan_err::SAFECODE_ERROR
+                        } else if !self.store.clan_stock(id, now)?.is_empty() {
+                            // NOT DERIVED: as on last-member quit, preserve live stock.
+                            clan_err::FAIL
                         } else {
                             let me = self.member_of(id, uin)?.unwrap_or_else(|| self.me(c));
                             self.refresh_members(id, refresh::CLANDISMISS, &me, None, &[uin])?;
@@ -639,17 +620,6 @@ impl ZoneService {
                     names.push(name);
                 }
                 Ok(vec![ZN2C_ResPlayerClanName { count: uins.len() as u16, uins, clan_names: names }.frame()?])
-            }
-            C2ZN_ReqSubteams::CMD => {
-                let result = if mine.is_some() { clan_err::SUCC } else { clan_err::NO_CLAN };
-                Ok(vec![ZN2C_ResSubteams { result: result as u16, ..Default::default() }.frame()?])
-            }
-            C2ZN_ReqClanGroupList::CMD => {
-                let (result, clan_id) = match mine {
-                    Some((id, _)) => (clan_err::SUCC, id),
-                    None => (clan_err::NO_CLAN, 0),
-                };
-                Ok(vec![ZN2C_ResClanGroupList { result, clan_id, ..Default::default() }.frame()?])
             }
             C2ZN_ReqClanBadge::CMD => {
                 let _: C2ZN_ReqClanBadge = decode(body)?;
@@ -793,11 +763,20 @@ mod tests {
         assert_eq!(r.result, clan_err::SUCC);
         assert_eq!(z.store.clan_of(10002).unwrap(), Some((id, clan_role::VICECAPTAIN)));
 
-        let r: ZN2C_ResTransferAdmin = one(&send(&mut z, &mut a, &C2ZN_ReqTransferAdmin { captain_uin: 10001, receiver_uin: 10002, safe_code: String::new() }));
+        use af_proto::clan_groups::*;
+        z.rooms.take_outbox(10001);
+        z.rooms.take_outbox(10002);
+        assert!(send(&mut z, &mut a, &C2ZN_ReqTransferAdmin { captain_uin: 10001, receiver_uin: 10002, safe_code: String::new() }).is_empty());
+        let offer: ZN2C_ReqTransferAdmin = one(&z.rooms.take_outbox(10002));
+        assert_eq!(offer.captain_uin, 10001);
+        assert_eq!(z.store.clan(id).unwrap().unwrap().captain_uin, 10001);
+        assert!(send(&mut z, &mut b, &C2ZN_ResTransferAdmin { captain_uin: 10001, receiver_uin: 10002, result: 1, new_safe_code: "4321".into() }).is_empty());
+        let r: ZN2C_ResTransferAdmin = one(&z.rooms.take_outbox(10001)[..1]);
+        assert_eq!(z.store.clan_of(10001).unwrap(), Some((id, clan_role::PLAYER)));
         assert_eq!(r.error_code, clan_err::SUCC);
         assert_eq!(z.store.clan(id).unwrap().unwrap().captain_uin, 10002);
 
-        let r: ZN2C_ResDismissClan = one(&send(&mut z, &mut b, &C2ZN_ReqDismissClan { uin: 10002, safe_code: String::new() }));
+        let r: ZN2C_ResDismissClan = one(&send(&mut z, &mut b, &C2ZN_ReqDismissClan { uin: 10002, safe_code: "4321".into() }));
         assert_eq!(r.error_code, clan_err::SUCC);
         assert!(z.store.clans().unwrap().is_empty());
         let r: ZN2C_ResClanDetail = one(&send(&mut z, &mut a, &C2ZN_ReqClanDetail { uin: 10001 }));

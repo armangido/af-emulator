@@ -382,6 +382,7 @@ impl ZoneService {
             other if crate::rooms::room_extras::ROOM_EXTRAS_HANDLED.contains(&other) => self.handle_room_extras(c, req),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
             other if crate::clans::extra::EXTRA_HANDLED.contains(&other) => self.handle_clan_extra(c, req),
+            other if crate::clans::groups::GROUP_HANDLED.contains(&other) => self.handle_clan_group(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
             other if crate::achievements::ACHIEVEMENT_HANDLED.contains(&other) => self.handle_achievement(c, req),
             other if crate::missions::MISSION_HANDLED.contains(&other) => self.handle_mission(c, req),

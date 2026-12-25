@@ -51,7 +51,7 @@ pub const EXTRA_HANDLED: &[u16] = &[
 // UTGame.u Default__TGOnlineTeamData.PostRightArray.SomeRight, indexed by
 // TeamSomeRight in QueryPostRight (GfxMovie_TeamRoom.OpenInputDialog).
 // TeamPlayerPost order differs from ECLANROLE.
-fn post(role: u8) -> (u8, u32) {
+pub(super) fn post(role: u8) -> (u8, u32) {
     match role {
         clan_role::CAPTAIN => (1, 0xffffe),
         clan_role::HONORARYCAPTAIN => (2, 0x703e7),
@@ -85,12 +85,12 @@ fn permitted(cmd: u16, role: u8) -> bool {
     }
 }
 
-fn clean(s: &str) -> bool {
+pub(super) fn clean(s: &str) -> bool {
     !s.trim().is_empty() && !s.chars().any(char::is_control)
 }
 
 // GfxMovie_Input applies GfxMovie_TGBase limits inside the larger TDR fields.
-fn code_valid(s: &str) -> bool {
+pub(super) fn code_valid(s: &str) -> bool {
     (4..=10).contains(&s.chars().count()) && clean(s)
 }
 fn mail_error(clan: &Clan, old: &str) -> i32 {

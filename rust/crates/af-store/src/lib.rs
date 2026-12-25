@@ -12,6 +12,8 @@ pub mod achievement;
 pub mod admin;
 pub mod clan;
 pub mod clan_extra;
+pub mod clan_groups;
+pub mod clan_warehouse;
 pub mod friend;
 pub mod mail;
 pub mod mission;
@@ -125,6 +127,8 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(clan::CLAN_SCHEMA)?;
         clan_extra::initialize(&conn)?;
+        conn.execute_batch(clan_groups::SCHEMA)?;
+        conn.execute_batch(clan_warehouse::SCHEMA)?;
         conn.execute_batch(friend::FRIEND_SCHEMA)?;
         conn.execute_batch(achievement::SCHEMA)?;
         conn.execute_batch(mail::MAIL_SCHEMA)?;

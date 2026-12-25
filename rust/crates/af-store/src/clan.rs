@@ -71,6 +71,9 @@ pub struct ClanMember {
     pub role: u8,
     pub joined_at: i64,
     pub muzzled: bool,
+    pub team_id: u8,
+    pub group_id: u8,
+    pub group_role: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,11 +170,14 @@ impl Store {
 
     pub fn clan_members(&self, clan_id: u64) -> Result<Vec<ClanMember>> {
         let mut stmt = self.conn.prepare(
-            "SELECT m.uin, COALESCE(p.nickname, ''), m.role, m.joined_at, EXISTS(SELECT 1 FROM rs_clan_mute WHERE uin=m.uin) FROM rs_clan_member m
+            "SELECT m.uin, COALESCE(p.nickname, ''), m.role, m.joined_at, EXISTS(SELECT 1 FROM rs_clan_mute WHERE uin=m.uin),
+             COALESCE(a.team,0), COALESCE(g.grp,0), COALESCE(g.post,0) FROM rs_clan_member m
+             LEFT JOIN rs_clan_assignment a ON a.uin=m.uin
+             LEFT JOIN rs_clan_seat g ON g.uin=m.uin
              LEFT JOIN player_profiles p ON p.uin = m.uin WHERE m.clan_id = ? ORDER BY m.role, m.joined_at",
         )?;
         let rows = stmt
-            .query_map([clan_id as i64], |r| Ok(ClanMember { uin: r.get(0)?, nickname: r.get(1)?, role: r.get(2)?, joined_at: r.get(3)?, muzzled: r.get(4)? }))?
+            .query_map([clan_id as i64], |r| Ok(ClanMember { uin: r.get(0)?, nickname: r.get(1)?, role: r.get(2)?, joined_at: r.get(3)?, muzzled: r.get(4)?, team_id: r.get(5)?, group_id: r.get(6)?, group_role: r.get(7)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }

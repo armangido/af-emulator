@@ -431,6 +431,9 @@ impl ZoneService {
             eprintln!("[af-server] mission checkpoint failed: {e}");
         }
         self.mission_since.remove(&uin);
+        if let Err(e) = self.store.clan_disconnect(uin) {
+            eprintln!("[af-server] clan disconnect failed: {e}");
+        }
         self.mail_ready.remove(&uin);
         self.channel_of.remove(&uin);
         if self.online.remove(&uin)
