@@ -12,6 +12,7 @@
 
 pub mod achievement;
 pub mod daily;
+pub mod gamedata;
 pub mod mission;
 pub mod ue3;
 
@@ -32,6 +33,8 @@ pub enum CatalogError {
     Io { path: String, source: std::io::Error },
     #[error("{0}: not an encrypted PH catalog")]
     Format(String),
+    #[error("invalid PH game data table in {0}")]
+    GameData(String),
     #[error("{0}: decompression failed")]
     Inflate(String),
     #[error("{file}: row {row}: {detail}")]
@@ -188,6 +191,7 @@ impl Commodity {
 
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
+    pub gamedata: gamedata::GameData,
     pub card_offers: daily::CardOffers,
     pub lottery: daily::Lottery,
     pub achievements: achievement::Achievements,
@@ -198,7 +202,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Load the item, commodity, achievement, rank and mission data from `<game>/TGame/Config`.
+    /// Load catalogs from `<game>/TGame/Config` and the adjacent Data, Localization and CookedPC directories.
     pub fn load_dir(dir: &Path) -> Result<Self, CatalogError> {
         let read = |name: &str| {
             let p = dir.join(name);
@@ -219,11 +223,19 @@ impl Catalog {
         if dir.join(ui).is_file() {
             catalog.card_offers = daily::CardOffers::parse(&decrypt(&read(ui)?, ui)?);
         }
-        let lottery = "DefaultLotteryLibrary.ini";
-        let common = "DefaultCommonDataLibrary.ini";
-        if dir.join(lottery).is_file() && dir.join(common).is_file() {
-            catalog.lottery = daily::Lottery::parse(&decrypt(&read(lottery)?, lottery)?, &decrypt(&read(common)?, common)?);
+        let optional = |name: &str| -> Result<_, CatalogError> {
+            if dir.join(name).is_file() {
+                decrypt(&read(name)?, name).map(Some)
+            } else {
+                Ok(None)
+            }
+        };
+        let lottery = optional("DefaultLotteryLibrary.ini")?;
+        let common = optional("DefaultCommonDataLibrary.ini")?;
+        if let (Some(data), Some(common)) = (&lottery, &common) {
+            catalog.lottery = daily::Lottery::parse(data, common);
         }
+        catalog.gamedata = gamedata::GameData::load(dir, lottery.as_deref(), common.as_deref(), optional)?;
         Ok(catalog)
     }
 

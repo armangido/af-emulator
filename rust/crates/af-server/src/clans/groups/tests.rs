@@ -34,7 +34,7 @@ fn all_group_commands_reject_truncated_bodies() {
     let (mut z, mut a, _, _) = team();
     assert_eq!(
         GROUP_HANDLED.iter().copied().collect::<HashSet<_>>().len(),
-        30
+        31
     );
     for &cmd in GROUP_HANDLED {
         assert!(!CLAN_HANDLED.contains(&cmd) && !extra::EXTRA_HANDLED.contains(&cmd));
@@ -48,6 +48,22 @@ fn all_group_commands_reject_truncated_bodies() {
         );
     }
 }
+#[test]
+fn clan_match_detail_validates_only_the_ph_dest_uin() {
+    let (mut z, mut a, b, _) = team();
+    let dest_uin = (1_u64 << 32) | MATE;
+    let query = C2ZN_ReqClanMatchDetailRecord { dest_uin };
+    assert_eq!(query.frame().unwrap(), AppFrame::zone(0xb070, dest_uin.to_be_bytes().to_vec()));
+    assert!(send(&mut z, &mut a, &query).is_empty());
+    assert!(z.rooms.take_outbox(b.uin).is_empty());
+    assert!(z.rooms.take_outbox(a.uin).is_empty());
+
+    for len in [7, 9] {
+        let req = ClientFrame { seq: 1, frame: AppFrame::zone(0xb070, vec![0; len]) };
+        assert!(matches!(z.handle_client(&mut a, &req), Err(ZoneError::Decode { .. })));
+    }
+}
+
 #[test]
 fn folders_have_separate_manager_and_move_rights() {
     let (mut z, mut a, mut b, id) = team();

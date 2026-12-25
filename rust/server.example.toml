@@ -139,3 +139,14 @@ lottery_fire = false
 prop_exchange = false
 fortune_exchange = false
 use_card = false
+
+[dsm]
+# PH DefaultTGNet.ini specifies 9002. TGame's SendHeartbeat is a stub.
+# NOT DERIVED: real DS transport and settings timeout. Synthetic tests only.
+# To use this instead of tickets set both switches and supply a positive
+# response_timeout_ms. Binds 127.0.0.1 only. Uses dedicated_server.key_file
+# or key for GameServerInfo, never the ticket secret.
+enabled = false
+synthetic_tcp = false
+port = 9002
+response_timeout_ms = 0

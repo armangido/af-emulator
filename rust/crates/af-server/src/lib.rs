@@ -14,6 +14,7 @@ pub mod boot;
 pub mod chat;
 pub mod clans;
 mod daily;
+pub mod dsm;
 pub mod friends;
 pub mod teams;
 pub mod lobby;
@@ -27,6 +28,7 @@ pub mod net;
 pub mod rooms;
 pub mod tickets;
 pub mod web;
+pub mod zn2ds;
 
 use af_catalog::Catalog;
 use af_config::{PropNotifyCmd, ServerToml};
@@ -59,6 +61,7 @@ pub struct ZoneSession {
     pub ids: GidSpace,
     pub state: PlayerState,
     mission_day: i64,
+    player_times: af_store::player_db::PlayerTimes,
 }
 
 pub struct ZoneService {
@@ -69,6 +72,8 @@ pub struct ZoneService {
     pub clock: fn() -> i64,
     /// Match rooms on this zone.
     pub rooms: rooms::Rooms,
+    pub dsm: dsm::Dsm,
+    ds_matches: zn2ds::Matches,
     teams: teams::Teams,
     pub matchmodes: matchmodes::MatchModes,
     /// UINs with a live zone connection.
@@ -103,7 +108,7 @@ fn decode<T: TdrStruct>(body: &[u8]) -> Result<T> {
 
 impl ZoneService {
     pub fn new(cfg: ServerToml, catalog: Catalog, store: Store) -> Self {
-        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), teams: Default::default(), matchmodes: Default::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default(), mission_since: Default::default() }
+        Self { cfg, catalog, store, clock: system_now, rooms: rooms::Rooms::default(), dsm: Default::default(), ds_matches: Default::default(), teams: Default::default(), matchmodes: Default::default(), online: Default::default(), pending: Default::default(), mail_ready: Default::default(), channel_of: Default::default(), mission_since: Default::default() }
     }
 
     pub(crate) fn now(&self) -> i64 {
@@ -135,7 +140,8 @@ impl ZoneService {
         if state != before {
             self.store.save_player(&state, &[], "login-normalize")?;
         }
-        Ok(ZoneSession { ids: GidSpace { template_uin: template, session_uin: uin }, state, mission_day: now.div_euclid(86_400) })
+        let player_times = self.store.player_times(uin)?;
+        Ok(ZoneSession { player_times, ids: GidSpace { template_uin: template, session_uin: uin }, state, mission_day: now.div_euclid(86_400) })
     }
 
     /// Frames for the login inventory publish: A006 chunks, wallet refresh, Consumer List replay.
@@ -237,6 +243,7 @@ impl ZoneService {
     }
 
     pub fn handle(&mut self, s: &mut ZoneSession, req: &ClientFrame) -> Result<Vec<AppFrame>> {
+        self.refresh_match_balances(s)?;
         let body = &req.frame.body;
         match req.frame.cmd {
             // TGOnlineClient.OnlineNotify_PropExpire (A33C) is a hint.
@@ -474,6 +481,7 @@ impl ZoneService {
 
     /// Publish online expirations, surviving mount changes and any replacement role.
     pub fn tick_expiry(&mut self, s: &mut ZoneSession) -> Result<Vec<AppFrame>> {
+        self.refresh_match_balances(s)?;
         let before = s.state.clone();
         let removed = Inventory::new(&mut s.state, &self.catalog).expire(self.now());
         if removed.is_empty() { return Ok(Vec::new()); }

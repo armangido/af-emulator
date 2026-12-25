@@ -217,6 +217,28 @@ Inferred, not read from the game: A10B is followed by A105 for the creator (Pyth
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
 `EPlayerState_*` value.
 
+### Dedicated server manager (synthetic tests only)
+
+`[dsm]` is off by default. PH's `DefaultTGNet.ini` names `DSDSMPkg`, port 9002
+and a three-second heartbeat. The supplied Win32 `TGOnlineDS.SendHeartbeat`
+dispatch ends at a bare return. The real transport, handshake, encryption,
+lease allocation, DS key distribution and command execution remain **not derived**.
+
+For loopback tests set `enabled = true`, `synthetic_tcp = true` and a positive
+`response_timeout_ms` in `[dsm]`. This opens bare TDR over TCP on 127.0.0.1
+and replaces tickets for match assignment. It uses the configured static
+`dedicated_server.key_file` or `key`. The inferred test flow registers on
+heartbeat, chooses a Ready DS matching the room map and mode, and waits for
+a matching successful settings reply before travel. Only rounds, kills, minutes
+and respawn seconds fit the settings request. A timed-out DS needs a fresh
+UniqueID or connection. The zone waits synchronously during assignment.
+
+`ZoneService.dsm` exposes `servers`, `room_server`, `control`, `forward_to_ds`
+and `on_forward`. Supply a `Route` with the DS handle and explicit LeaseID,
+GameRoomKey and DSID. The callback receives that route and opaque bytes.
+It runs on the reader thread, so queue any work requiring the zone lock.
+No zn2ds payloads are generated here. Run `cargo test -p af-server dsm`.
+
 ## PH match modes
 
 `matchmodes` handles personal, solo bounty and Happy Match discovery and queues,
@@ -242,10 +264,30 @@ return to the waiting room (A122). A failed load updates the seat with A119. The
 infers the notification order and releases the room's join tickets after its last
 active seat leaves. `match_results.rs` cites the client functions for each message.
 
-For regular multiplayer, `TGGame.EndGame` calls `TGOnlineDS.SendGameOverReport`.
-A11B travels from the zone to the scoreboard. The dedicated-server report transport
-and reward formulas remain unverified. The zone does not accept client scoreboards,
-emit A11B, accumulate multiplayer stats or award XP or GP.
+### Zone and dedicated-server reports
+
+The transport must supply a trusted `zn2ds::DsId` for each playing room and lease.
+For PH v8, pass `ZoneService::build_sync_player_info(ds)` to DSM forwarding.
+Use `af_proto::zn2ds::split_forwarded` then `on_ds_packet(ds, cmd, body)`
+for 206 and 201. Cancel abandoned assignments with `cancel_ds_match`.
+The 4096-byte forwarding limit applies to the whole packet. Fragmentation is unknown.
+
+PH TGame.exe uses a separate local-agent format. `begin_native_match` and
+`on_game_over_buffer` accept the original pre-send memory layout for regular PvP.
+No listener or transport is enabled here. Neither path accepts client scores.
+Each assignment commits once with its replay receipt, PvP records and verified
+mission and achievement progress. A11B and personal notices queue after commit.
+Delivery order and mapping v8 BaseEXP and GP to direct credits are inferred.
+The local-agent report supplies kills but no payout. Bonus formulas, item wear,
+other modes and actual agent interoperability remain unverified.
+Regenerate with `sh tools/gen_zn2ds.sh /path/to/TGame/TDR`.
+
+## Player database and login
+
+A005 restores saved A325 privacy flags and the recorded creation, previous login and logout dates.
+An additive SQLite table records successful A002 creation without replacing existing profiles.
+The [PH player database audit](PLAYER_DB.md) maps all 264 v8 fields and 50 v11 A005 fields to
+storage and zone replies. Unproven server policy such as role grants and streaks remains unset.
 
 ## Player records and training
 
@@ -314,9 +356,18 @@ delivery order, recruit filtering, role bit interpretation and UTC quota reset a
 Notices reach online members only. Mutes are exposed to the client and block board posts.
 The clan chat relay does not yet enforce mutes.
 
-B011/B012 have IDs without layouts. Expansion and prayer return errors because their
-prices are unknown. Permanent badges cannot be renewed. Personal history has five empty
-slots until contributions are recorded.
+B025/B026 expansion costs 10 AP (TP on the wire) per additional slot up to 1,000.
+The caller pays. The server follows the PH TeamRoom button permissions for full
+members through captain and treats pending dismissal as frozen. The expansion,
+wallet debit and Consumer List row commit together. The quote requires the verified
+TeamRoom movie in `CookedPC/UI/TGUI_Movies.upk`, its PH currency label and the
+team config. Other members see the updated limit on their next clan read.
+
+`af_catalog::gamedata` also reads the rank, chest, lottery, gift, friend card,
+team and prayer tables. Display values alone cannot authorize payouts. Prayer
+needs trusted personal reputation and a server cooldown. B011/B012 have IDs
+without layouts. Permanent badges cannot be renewed. Personal history has five
+empty slots until contributions are recorded.
 
 ### Match groups, sub-teams and warehouse
 
@@ -325,6 +376,10 @@ type-zero QTalk binding and captain handover with receiver confirmation. Tempora
 groups and pending offers are connection-local. Permanent rosters, sub-team assignments
 and room settings survive restart. The match service can read `Store::clan_group`,
 `clan_group_of` and `clan_group_list`. Rank and match statistics remain empty.
+
+PH defines B070/B071 for individual clan match details. The zone validates B070's
+eight-byte `DestUin` and sends nothing. The PH team-match dispatcher skips B071,
+and no active sender or record display was identified. The group page uses B06E/B06F.
 
 The PH defaults specify five to eight players for group creation. Mandatory consent
 from the exact temporary roster, allocation of local IDs, notification delivery and
@@ -428,10 +483,10 @@ to exercise the full catalogs. SQLite stores progress, first completions, claims
 and the equipped card. A claim commits with the inventory and uses the shop's A00A path.
 
 Clan membership, friend count, GP/AP spending and storage size use server data.
-Match settlement should call `ZoneService::record_achievement_progress(uin, id, total)`
-with an absolute verified counter or 1 for a completed event, then deliver the returned
-C005 frames to that player. Kills, wins, mode objectives and QT voice conditions
-still need settlement. C00C cannot supply a counter.
+PvP settlement calls `ZoneService::record_achievement_progress(uin, id, total)`
+with an absolute verified counter or 1 for a completed event, then delivers the returned
+C005 frames to that player. Ladder, other mode objectives and QT voice conditions
+remain pending. C00C cannot supply a counter.
 
 The current-stage encoding, timestamp units, rejection codes, C010 audience and
 C012-before-A00A order are inferred. The movie disables claims after any award bit
@@ -450,9 +505,8 @@ A fresh account has no eligible task until rank 2 without a net café entitlemen
 credits commit with the claim and publish the shop wallet and Consumer List frames.
 The per-player random draw, weekly anchor, failed-only drop and notification order are
 inferred. Daily cycles roll over at 00:00 UTC. Online time works for missions 37–39.
-Match qualification and clan prestige are pending. Settlement can call
-`ZoneService::record_match_progress` with the owned GID, exact catalog goal and verified
-cumulative total. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
+Regular PvP qualifies tasks 1, 2, 10, 11, 46, 47 and 49–51 using the active
+acceptance GID and exact catalog condition. Other modes and clan prestige remain pending. Set `AF_PH_ROOT` to a PH install to run the mission tests with real data.
 
 ## Next milestones
 

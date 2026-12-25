@@ -7,6 +7,7 @@
 //! disconnect, disband or promotion. No guessed clock or group price.
 //! NOT DERIVED: the script does not expose a group fee, season, rank or
 //! scores. Reads have empty records and registration does not debit money.
+//! NOT DERIVED: B070 sender and B071 record semantics. Validate only.
 use super::*;
 
 fn group_error(a: Actor, g: Option<&MatchGroup>, temp: i32, manage: bool) -> i32 {
@@ -448,6 +449,13 @@ impl ZoneService {
                         ..Default::default()
                     },
                 })
+            }
+            // PH C2ZNPkgBody B070 contains only DestUin. TGame.exe 0x1587497
+            // routes B071 to the default return at 0x158759e. TGOnlineTeamGame
+            // sends B06E at 0x155e6f4 for GetTeamMatchRecord, a separate query.
+            C2ZN_ReqClanMatchDetailRecord::CMD => {
+                let _: C2ZN_ReqClanMatchDetailRecord = decode(body)?;
+                Ok(Vec::new())
             }
             C2ZN_ReqClanGroupRank::CMD => {
                 let _: C2ZN_ReqClanGroupRank = decode(body)?;

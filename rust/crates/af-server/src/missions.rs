@@ -572,12 +572,21 @@ impl ZoneService {
     /// must verify mode, map, win, player, duration, clan and special conditions.
     /// Replaying an old total cannot add credit. No client route calls this.
     pub fn record_match_progress(&mut self, uin: u32, gid: u64, goal: Goal, total: i32) -> Result<bool> {
+        let Some(frame) = self.apply_match_progress(uin, gid, goal, total)? else { return Ok(false) };
+        if self.online.contains(&uin) {
+            self.rooms.push(uin, frame);
+        }
+        Ok(true)
+    }
+
+    // A DS settlement stages the notification until all players have committed.
+    pub(crate) fn apply_match_progress(&self, uin: u32, gid: u64, goal: Goal, total: i32) -> Result<Option<AppFrame>> {
         let now = self.now();
         let Some(mut m) = self.store.missions(uin)?.into_iter().find(|m| m.gid == gid) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(t) = self.catalog.missions.tasks.get(&m.id) else {
-            return Ok(false);
+            return Ok(None);
         };
         // TGTaskTable.ETaskNodeType and PH EMisTargetType_PMTimes (21).
         if m.state != STATE_UNDERWAY
@@ -586,17 +595,14 @@ impl ZoneService {
             || total <= m.progress
             || !match_goal(goal.kind)
         {
-            return Ok(false);
+            return Ok(None);
         }
         m.progress = total.min(goal.count);
         if m.progress == goal.count {
             m.state = STATE_SUCC;
         }
         self.store.update_mission(&m)?;
-        if self.online.contains(&uin) {
-            self.rooms.push(uin, notification(OP_MOD, now, &[m])?);
-        }
-        Ok(true)
+        Ok(Some(notification(OP_MOD, now, &[m])?))
     }
 }
 

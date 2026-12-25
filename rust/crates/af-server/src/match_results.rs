@@ -12,8 +12,8 @@
 //! writes a leading word of 1 (0x1505324) and hands the packet to its transport (0x1507420).
 //! TGOnlineScoreBoard receives ZN2C_NtfEndMatch at 0x155cb00 -> 0x155ad80.
 //! TGScoreBoardController.GetHeadData and GfxMovie_Scoreboard.ShowOwnerPlayer consume
-//! earned XP and GP. Neither an inbound zone report nor an award formula is defined by
-//! proto_c2zn.tdr. A117/A11C cannot establish a result. Neither credits a player.
+//! earned XP and GP. The separate zn2ds module accepts assigned DS reports.
+//! A117/A11C cannot establish a result. Neither credits a player.
 
 use af_proto::ids::err;
 use af_proto::match_results::{C2ZN_ReqQuitMatch, ZN2C_NtfQuitMatch, ZN2C_NtfSyncMatchRoomState};

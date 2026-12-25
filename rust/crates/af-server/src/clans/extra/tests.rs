@@ -247,7 +247,7 @@ fn recruiter_sees_online_nonmembers_and_existing_recruit_page_works() {
 }
 
 #[test]
-fn rename_debits_ten_tp_per_member_once_and_expand_is_closed() {
+fn rename_debits_ten_tp_per_member_once_and_missing_expansion_price_is_closed() {
     let (mut z, mut a, mut b, id) = team();
     let before = a.session.as_ref().unwrap().state.wallet;
     let name = C2ZN_ReqModClanName {
@@ -565,6 +565,7 @@ fn script_post_order_and_rights() {
     {
         assert_eq!(post(role).0 as usize, i + 1);
         assert_eq!(can_recruit(role), i < 4);
+        assert_eq!(permitted(C2ZN_ReqExpandClan::CMD, role), i < 5);
         assert_eq!(permitted(C2ZN_ReqForbidChat::CMD, role), i < 4);
         assert_eq!(permitted(C2ZN_ReqClanCaptainNotice::CMD, role), i < 2);
         assert_eq!(
@@ -604,4 +605,99 @@ RawCommodityDatas=(nCommodityID=200221,sCommodityType=\"GP\",nPriceArray=(1),nAv
     assert_eq!(offer(200052), Err(err::SHOP_COMMODITY_OFFSALE));
     assert_eq!(offer(200221), Err(err::SHOP_LEVEL_LESS));
     assert_eq!(offer(200001), Err(err::SHOP_COMMODITY_NOTEXIST));
+}
+
+#[test]
+fn ph_expansion_charges_only_the_difference_once() {
+    let path = std::env::var_os("AF_PH_CONFIG_DIR");
+    let dir = path
+        .as_deref()
+        .map(std::path::Path::new)
+        .unwrap_or_else(|| std::path::Path::new("/mnt/media/AssaultFirePH/TGame/Config"));
+    if path.is_none() && !dir.is_dir() {
+        return;
+    }
+    let (mut z, mut a, mut b, id) = team();
+    z.catalog = af_catalog::Catalog::load_dir(dir).unwrap();
+    let before = a.session.as_ref().unwrap().state.wallet;
+    let req = C2ZN_ReqExpandClan {
+        uin: 10001,
+        total_player_count: 51,
+    };
+    assert_eq!(
+        one::<ZN2C_ResExpandClan>(&send(&mut z, &mut b, &req)).result,
+        clan_err::NO_PRIORITY
+    );
+    let mut clan = z.store.clan(id).unwrap().unwrap();
+    clan.dismiss_at = z.now() + 1;
+    z.store.update_clan(&clan).unwrap();
+    assert_eq!(
+        one::<ZN2C_ResExpandClan>(&send(&mut z, &mut a, &req)).result,
+        clan_err::FAIL
+    );
+    clan.dismiss_at = 0;
+    z.store.update_clan(&clan).unwrap();
+    let frames = send(&mut z, &mut a, &req);
+    let reply = reply::<ZN2C_ResExpandClan>(&frames);
+    assert_eq!(
+        (reply.result, reply.total_player_count),
+        (clan_err::SUCC, 51)
+    );
+    assert_eq!(
+        debit(&frames, live::UPDATE_FLAG_TP, 10).tgame_point as u32,
+        before.ap - 10
+    );
+    for total in [50, 51, 1001, u16::MAX] {
+        let r = one::<ZN2C_ResExpandClan>(&send(
+            &mut z,
+            &mut a,
+            &C2ZN_ReqExpandClan {
+                total_player_count: total,
+                ..req
+            },
+        ));
+        assert_eq!(r.result, CLAN_ERR_INVALID_MEMBER_COUNT);
+    }
+    assert_eq!(z.store.load_moneyflow(10001, 10).unwrap().len(), 1);
+    assert_eq!(z.store.clan(id).unwrap().unwrap().max_members, 51);
+    let mut expected = before;
+    expected.ap -= 10;
+    assert_eq!(
+        z.store.load_player(10001).unwrap().unwrap().wallet,
+        expected
+    );
+
+    let request = C2ZN_ReqExpandClan {
+        uin: 10002,
+        total_player_count: 1000,
+    };
+    let wallet = b.session.as_ref().unwrap().state.wallet;
+    z.store
+        .set_clan_role(10002, clan_role::RESERVEPLAYER)
+        .unwrap();
+    assert_eq!(
+        one::<ZN2C_ResExpandClan>(&send(&mut z, &mut b, &request)).result,
+        clan_err::NO_PRIORITY
+    );
+    z.store.set_clan_role(10002, clan_role::PLAYER).unwrap();
+    for (ap, result) in [
+        (9489, CLAN_ERR_EXPAND_NO_MONEY),
+        (wallet.ap + 1, clan_err::FAIL),
+    ] {
+        b.session.as_mut().unwrap().state.wallet.ap = ap;
+        assert_eq!(
+            one::<ZN2C_ResExpandClan>(&send(&mut z, &mut b, &request)).result,
+            result
+        );
+        assert_eq!(z.store.clan(id).unwrap().unwrap().max_members, 51);
+        assert_eq!(z.store.load_player(10002).unwrap().unwrap().wallet, wallet);
+        assert!(z.store.load_moneyflow(10002, 10).unwrap().is_empty());
+    }
+    b.session.as_mut().unwrap().state.wallet = wallet;
+    let frames = send(&mut z, &mut b, &request);
+    assert_eq!(
+        debit(&frames, live::UPDATE_FLAG_TP, 9490).tgame_point as u32,
+        wallet.ap - 9490
+    );
+    assert_eq!(z.store.clan(id).unwrap().unwrap().max_members, 1000);
 }

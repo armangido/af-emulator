@@ -25,6 +25,7 @@ pub struct ServerToml {
     pub network: NetworkConfig,
     pub features: FeaturesConfig,
     pub daily: DailyConfig,
+    pub dsm: DsmConfig,
     pub dedicated_server: DedicatedServerConfig,
     pub player: PlayerConfig,
     pub inventory: InventoryConfig,
@@ -308,6 +309,23 @@ impl Default for FeaturesConfig {
     }
 }
 
+/// NOT DERIVED: the PH executable has a stub heartbeat. Only an explicit
+/// loopback test transport is supported. Port from DefaultTGNet.ini.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DsmConfig {
+    pub enabled: bool,
+    pub synthetic_tcp: bool,
+    pub port: u16,
+    pub response_timeout_ms: u32,
+}
+
+impl Default for DsmConfig {
+    fn default() -> Self {
+        Self { enabled: false, synthetic_tcp: false, port: 9002, response_timeout_ms: 0 }
+    }
+}
+
 /// The dedicated game server a room is handed to when its owner starts the match
 /// (`ZN2C_NtfStartMatch.DSInfo`). Rooms work without it; only Start needs it.
 #[derive(Debug, Clone, Deserialize)]
@@ -521,6 +539,9 @@ impl ServerToml {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.dsm.enabled && (!self.dsm.synthetic_tcp || self.dsm.port == 0 || self.dsm.response_timeout_ms == 0) {
+            return Err(ConfigError::Invalid { key: "dsm", reason: "requires synthetic_tcp, a port and a nonzero response_timeout_ms".into() });
+        }
         // Fail closed instead of accepting an unsupported reward switch.
         for (key, enabled) in [
             ("daily.rank_awards", self.daily.rank_awards),

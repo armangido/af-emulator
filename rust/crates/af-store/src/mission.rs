@@ -99,7 +99,7 @@ impl Store {
         })
     }
 
-    pub fn update_mission(&mut self, m: &Entry) -> Result<()> {
+    pub fn update_mission(&self, m: &Entry) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE rs_missions SET state=?,view=?,progress=?,seconds=?,checkpoint=?
             WHERE uin=? AND gid=? AND claimed=0",

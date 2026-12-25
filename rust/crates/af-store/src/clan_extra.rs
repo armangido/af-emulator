@@ -90,6 +90,11 @@ pub struct Badge {
 
 pub enum Purchase<'a> {
     Rename(&'a str),
+    Expand {
+        previous: u16,
+        total: u16,
+        role: u8,
+    },
     Notice {
         day: i32,
         limit: u32,
@@ -242,7 +247,7 @@ impl Store {
             .unwrap_or(0))
     }
 
-    /// Commit ownership/name/quota, wallet and Consumer List together. A stale
+    /// Commit the clan change, wallet and Consumer List together. A stale
     /// balance or duplicate ownership leaves all three unchanged.
     pub fn buy_for_clan(
         &mut self,
@@ -260,6 +265,15 @@ impl Store {
             Purchase::Rename(name) => tx.execute(
                 "UPDATE OR IGNORE rs_clan SET name=? WHERE id=? AND name<>?",
                 params![name, clan as i64, name],
+            )?,
+            // B025 carries the new total. Never spend a quote calculated
+            // before another expansion, a role change or a clan departure.
+            Purchase::Expand { previous, total, role } => tx.execute(
+                "UPDATE rs_clan SET max_members=?1
+                 WHERE id=?2 AND max_members=?3 AND max_members<?1 AND dismiss_at=0
+                 AND EXISTS(SELECT 1 FROM rs_clan_member
+                     WHERE clan_id=?2 AND uin=?4 AND role=?5)",
+                params![total, clan as i64, previous, uin, role],
             )?,
             Purchase::Notice { day, limit } => tx.execute(
                 "INSERT INTO rs_clan_notice_count VALUES (?1,?2,1)
