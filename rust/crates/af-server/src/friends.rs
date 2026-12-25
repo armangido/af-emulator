@@ -59,8 +59,6 @@ pub const FRIEND_HANDLED: &[u16] = &[
 
 /// `ADDFRIENDBYUIN` / `ADDFRIENDBYNICKNAME` (client script).
 const FIND_BY_UIN: u16 = 1;
-/// `EBEINVITEDENTER`, `EINVITEDBYROOMOWNER`: entering a room through an invite skips its password.
-const TRACE_INVITED: [u16; 2] = [2, 3];
 const MAX_ENEMY_NUM: usize = 100;
 const MAX_ONLINE_LIST: usize = 20;
 /// The server's single main and sub channel (see `lobby.rs`).
@@ -73,11 +71,34 @@ pub struct Pending {
     next: u32,
     /// request id -> (proposer, respondent)
     add: HashMap<u32, (u32, u32)>,
-    /// request id -> (inviter, invitee)
-    invite: HashMap<u32, (u32, u32)>,
+    /// request id -> (inviter, invitee, room)
+    invite: HashMap<u32, (u32, u32, u64)>,
+    /// A14C has no request id.
+    local_invite: HashMap<(u32, u32), u64>,
 }
 
 impl Pending {
+    pub(crate) fn clear_room_invites(&mut self, uin: u32) {
+        self.invite.retain(|_, (from, to, _)| *from != uin && *to != uin);
+        self.local_invite.retain(|&(from, to), _| from != uin && to != uin);
+    }
+
+    pub(crate) fn consume_room_invites(&mut self, uin: u32, room: u64) {
+        self.invite.retain(|_, (_, to, id)| (*to, *id) != (uin, room));
+        self.local_invite.retain(|&(_, to), id| (to, *id) != (uin, room));
+    }
+
+    // GfxMovie_GeneralPlayerList.OnAcceptPublicInvited, TraceEnterRoom:
+    // A120 supplies the inviter and room for types 2 (friend) and 3 (local).
+    // INFERRED: only a matching, unconsumed invitation waives the password.
+    fn invited(&self, kind: u16, from: u32, to: u32, room: u64) -> bool {
+        match kind {
+            2 => self.invite.values().any(|&v| v == (from, to, room)),
+            3 => self.local_invite.get(&(from, to)) == Some(&room),
+            _ => false,
+        }
+    }
+
     fn id(&mut self) -> u32 {
         self.next = self.next.wrapping_add(1).max(1);
         self.next
@@ -397,7 +418,7 @@ impl ZoneService {
                     return fail(sns_err::SAME_ADDR);
                 }
                 let id = self.pending.id();
-                self.pending.invite.insert(id, (me, t));
+                let room_id = room.id;
                 let ask = ZN2C_ReqInviteFriend {
                     request_id: id,
                     invite_uin: u64::from(me),
@@ -405,14 +426,18 @@ impl ZoneService {
                     invite_address: InviteAddress { main_channel_id: MAIN_CHANNEL, sub_channel_id: SUB_CHANNEL, room_info: room },
                 }
                 .frame()?;
+                self.pending.invite.insert(id, (me, t, room_id));
                 self.rooms.push(t, ask);
                 eprintln!("[af-server] A313 uin={me} invites {t} to its room (request {id})");
                 Ok(Vec::new())
             }
             C2ZN_ResInviteFriend::CMD => {
                 let r: C2ZN_ResInviteFriend = decode(body)?;
-                let Some((inviter, invitee)) = self.pending.invite.remove(&r.request_id) else { return Ok(Vec::new()) };
-                if invitee == me && r.result != sns_err::INVITE_AGREE && self.online.contains(&inviter) {
+                // OnRefusePublicInvited sends a refusal. Acceptance goes through A120.
+                let Some(&(inviter, invitee, _)) = self.pending.invite.get(&r.request_id) else { return Ok(Vec::new()) };
+                if invitee != me || r.result == sns_err::INVITE_AGREE { return Ok(Vec::new()) }
+                self.pending.invite.remove(&r.request_id);
+                if self.online.contains(&inviter) {
                     let res = ZN2C_ResInviteFriend { friend_nick_name: my_nick, result: r.result, reason: r.reason }.frame()?;
                     self.rooms.push(inviter, res);
                 }
@@ -433,8 +458,10 @@ impl ZoneService {
             }
             C2ZN_ReqTraceEnterMatchRoom::CMD => {
                 let r: C2ZN_ReqTraceEnterMatchRoom = decode(body)?;
-                let password = (!TRACE_INVITED.contains(&r.type_)).then_some(r.password.as_str());
-                let (mut out, result, room) = self.join_room(me, my_nick, r.room_id, password)?;
+                let from = uin32(r.friend_uin);
+                let invited = self.rooms.room_of(from).is_some_and(|room| room.id == r.room_id)
+                    && self.pending.invited(r.type_, from, me, r.room_id);
+                let (mut out, result, room) = self.join_room(me, my_nick, r.room_id, (!invited).then_some(r.password.as_str()))?;
                 eprintln!("[af-server] A120 uin={me} follows into room {} (type {}): {result:#06x}", r.room_id, r.type_);
                 out.push(ZN2C_ResTraceEnterMatchRoom { result, room_info: room.unwrap_or_default() }.frame()?);
                 Ok(out)
@@ -442,9 +469,11 @@ impl ZoneService {
             C2ZN_ReqInviteLocalPlayer::CMD => {
                 let r: C2ZN_ReqInviteLocalPlayer = decode(body)?;
                 let Some(room) = self.rooms.basic_of(me) else { return Ok(Vec::new()) };
+                let id = room.id;
                 let ntf = ZN2C_NtfInvitedIntoRoom { invitee_uin: u64::from(me), invitee_nickname: my_nick, sub_channel_id: SUB_CHANNEL, room_info: room }.frame()?;
                 for u in r.uins.iter().map(|u| uin32(*u)) {
                     if u != me && self.online.contains(&u) && !self.store.is_enemy(u, me)? {
+                        self.pending.local_invite.insert((me, u), id);
                         self.rooms.push(u, ntf.clone());
                     }
                 }
@@ -610,6 +639,10 @@ mod tests {
 
         let out = send(&mut z, &mut b, C2ZN_ReqTraceEnterMatchRoom::CMD, &C2ZN_ReqTraceEnterMatchRoom { room_id, password: String::new(), type_: 1, friend_uin: 10001 });
         assert_ne!(one::<ZN2C_ResTraceEnterMatchRoom>(&out, ZN2C_ResTraceEnterMatchRoom::CMD).result, err::ZONE_SUCC, "following still needs the password");
+        let out = send(&mut z, &mut b, C2ZN_ReqTraceEnterMatchRoom::CMD, &C2ZN_ReqTraceEnterMatchRoom { room_id, password: String::new(), type_: 2, friend_uin: 10001 });
+        assert_ne!(one::<ZN2C_ResTraceEnterMatchRoom>(&out, ZN2C_ResTraceEnterMatchRoom::CMD).result, err::ZONE_SUCC, "refused invitation");
+        send(&mut z, &mut a, C2ZN_ReqInviteFriend::CMD, &C2ZN_ReqInviteFriend { friend_uin: 10002 });
+        z.rooms.take_outbox(10002);
         let out = send(&mut z, &mut b, C2ZN_ReqTraceEnterMatchRoom::CMD, &C2ZN_ReqTraceEnterMatchRoom { room_id, password: String::new(), type_: 2, friend_uin: 10001 });
         let r: ZN2C_ResTraceEnterMatchRoom = one(&out, ZN2C_ResTraceEnterMatchRoom::CMD);
         assert_eq!((r.result, r.room_info.players.len()), (err::ZONE_SUCC, 2));

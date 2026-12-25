@@ -42,12 +42,17 @@ pub struct Entry {
 }
 
 /// What a lobby manager must know to start a match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Room {
     pub mode: i32,
     pub map: i16,
     pub flags: u32,
     pub max: u8,
+    pub sub_mode: i32,
+    pub rule_type: i16,
+    pub rule_value: i16,
+    pub game: af_proto::ds2dsm::GameSettings,
+    pub options: u8,
 }
 
 /// The keys of one match. A player who joins the same match again keeps the key.
@@ -86,7 +91,12 @@ impl MatchTickets {
     fn message(&mut self, players: &[Entry], room: Option<&Room>) -> String {
         let mut text = format!("match {}\n", self.match_id);
         if let Some(r) = room {
-            let _ = writeln!(text, "room mode={} map={} flags={} max={}", r.mode, r.map, r.flags, r.max);
+            // INFERRED helper extension. Keep the original prefix and append decimal
+            // fields only on match creation. See rooms/launch.rs for the PH conversion.
+            let _ = writeln!(text,
+                "room mode={} map={} flags={} max={} submode={} ruletype={} rulevalue={} respawn={} timelimit={} rounds={} kills={} options={}",
+                r.mode, r.map, r.flags, r.max, r.sub_mode, r.rule_type, r.rule_value,
+                r.game.respawn_time, r.game.time_limit, r.game.target_rounds, r.game.target_kills, r.options);
         }
         for p in players {
             let name = if p.name.is_empty() { format!("Player{}", p.uin) } else { p.name.clone() };
@@ -188,11 +198,11 @@ pub(crate) mod tests {
         let (port, server) = fake_server("the-right-secret-1", 2);
         let ana = Entry { uin: 10001, name: "Ana".into(), camp: Some(1), owner: true, experience: 5, items: Some(vec![100001, 7]), ..Default::default() };
         let mut t = MatchTickets::default();
-        t.send("127.0.0.1", port, "the-right-secret-1", std::slice::from_ref(&ana), Some(&Room { mode: 516, map: 74, flags: 3, max: 16 })).unwrap();
+        t.send("127.0.0.1", port, "the-right-secret-1", std::slice::from_ref(&ana), Some(&Room { mode: 516, map: 74, flags: 3, max: 16, options: 4, ..Default::default() })).unwrap();
         assert!(t.send("127.0.0.1", port, "another-secret-123", &[ana], None).is_err());
         let texts = server.join().unwrap();
         let key = hex(&t.key(10001));
-        assert_eq!(texts[0], format!("match {}\nroom mode=516 map=74 flags=3 max=16\nplayer uin=10001 key={key} name=416e61 observer=0 owner=1 exp=5 camp=1 items=100001,7\n", t.match_id));
+        assert_eq!(texts[0], format!("match {}\nroom mode=516 map=74 flags=3 max=16 submode=0 ruletype=0 rulevalue=0 respawn=0 timelimit=0 rounds=0 kills=0 options=4\nplayer uin=10001 key={key} name=416e61 observer=0 owner=1 exp=5 camp=1 items=100001,7\n", t.match_id));
         assert_ne!(t.key(10001), t.key(10002));
     }
 
@@ -202,7 +212,7 @@ pub(crate) mod tests {
         let Ok(target) = std::env::var("AF_LOBBY_TEST") else { return };
         let (port, secret) = target.split_once(':').unwrap();
         let p = Entry { uin: 10001, name: "Ana".into(), ..Default::default() };
-        let room = Room { mode: 516, map: 74, flags: 0, max: 16 };
+        let room = Room { mode: 516, map: 74, flags: 0, max: 16, options: 4, ..Default::default() };
         let ports: Vec<_> = (0..2)
             .map(|_| {
                 let mut t = MatchTickets::default();

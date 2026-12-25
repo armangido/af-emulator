@@ -8,8 +8,8 @@
 //!   room and NAME_FAIL for empty names. GfxMovie_TGBase declares these result
 //!   values but no specific non-owner code. No profanity dictionary is available.
 //! * The same result/order conventions apply to A11E in rooms.rs. Seat moves use
-//!   the first free seat, preserve readiness and leave a repeated selection alone.
-//!   Reject invalid and in-match moves and mismatched list UINs with ZONE_ERR_FAIL.
+//!   the first free seat for unready players (UpdateCampButtonsState).
+//!   Reject invalid, ready and in-match moves and mismatched list UINs with ZONE_ERR_FAIL.
 //! * Search all local channels in room ID order. Match positive IDs,
 //!   requested option bits and vacant fighter counts. Waiting rooms allow entry.
 //!   Quick game requires an open fighter seat and skips restricted/ending rooms.
@@ -82,7 +82,7 @@ impl ZoneService {
                 let (result, notice) = self.edit_room(uin, |room| {
                     let member = room.member(uin).expect("indexed room member");
                     let old_seat = member.seat;
-                    if member.state == player::STATE_IN_MATCH || !matches!(r.play_mode, 0 | 1) {
+                    if member.state != player::STATE_UNREADY || !matches!(r.play_mode, 0 | 1) {
                         return Ok((err::ZONE_FAIL, None));
                     }
                     let fighter = r.play_mode == 0;
@@ -597,7 +597,8 @@ mod tests {
         let mut a = player(&mut z, 10001, "Ana");
         let mut b = player(&mut z, 10002, "Ben");
         let mut c = player(&mut z, 10003, "Cy");
-        let req = ReqCreateMatchRoom { fighter_capacity: 2, observer_capacity: 1, ..Default::default() };
+        let initial = MatchSettings { flags: flag::SPECULATABLE, ..Default::default() };
+        let req = ReqCreateMatchRoom { fighter_capacity: 2, observer_capacity: 1, settings: initial.clone(), ..Default::default() };
         send(&mut z, &mut a, cmd::REQ_CREATEMATCHROOM, &req);
         let id = z.rooms.room_of(10001).unwrap().id;
         enter(&mut z, &mut b, id, "");
@@ -627,7 +628,7 @@ mod tests {
         let change = ReqSetMatchSettings(settings.clone());
         let denied = send(&mut z, &mut b, cmd::REQ_SETMATCHSETTINGS, &change);
         let res = reply::<ZN2C_ResSetMatchSettings>(&denied);
-        assert_eq!((res.result, res.match_settings), (err::ZONE_FAIL, MatchSettings::default()));
+        assert_eq!((res.result, res.match_settings), (err::ZONE_FAIL, initial));
         let out = send(&mut z, &mut a, cmd::REQ_SETMATCHSETTINGS, &change);
         assert_eq!(cmds(&out), [0xa330, 0xa11f]);
         assert_eq!(reply::<ZN2C_ResSetMatchSettings>(&out).result, err::ZONE_SUCC);

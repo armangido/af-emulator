@@ -14,6 +14,7 @@ use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use crate::rooms::launch::rules;
 use af_proto::ds2dsm::*;
 use af_proto::room::{GameServerInfo, MatchSettings};
 use af_proto::{Message, TdrStruct, wire_ip};
@@ -105,27 +106,6 @@ fn packet<M: Message>(m: &M) -> io::Result<Vec<u8>> {
     .map_err(invalid)?;
     bytes.extend(body);
     Ok(bytes)
-}
-
-// GfxMovie_MultiPlayerRoom.GenerateRuleValues, TGGame.CheckMatchSettingsRule
-// and GameSpecificSettings defaults. INFERRED: MatchSettings.Type/Value
-// correspond to RuleType/RuleValue. No flags, map or mode in this request.
-fn rules(s: &MatchSettings) -> Option<GameSettings> {
-    if s.value < 0 || s.respawn_time < 0 {
-        return None;
-    }
-    let mut game = GameSettings {
-        respawn_time: s.respawn_time.into(),
-        ..Default::default()
-    };
-    match s.kind {
-        0 if s.value == 0 => (),
-        1 => game.time_limit = s.value.into(),
-        2 => game.target_rounds = s.value.into(),
-        3 => game.target_kills = s.value.into(),
-        _ => return None,
-    }
-    Some(game)
 }
 
 impl Dsm {
