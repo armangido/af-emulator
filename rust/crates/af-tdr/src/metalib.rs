@@ -27,6 +27,7 @@ const NONE: u32 = 0xFFFF_FFFF;
 
 /// TDR primitive type identifiers as stored in field word 2.
 pub mod ty {
+    pub const UNION: u32 = 0;
     pub const STRUCT: u32 = 1;
     pub const I8: u32 = 2;
     pub const U8: u32 = 3;
@@ -51,6 +52,10 @@ pub struct FieldMeta {
     pub offset: u32,
     pub refer: Option<String>,
     pub nested: Option<String>,
+    /// Sibling field selecting a union arm (ChatPkg.ChatInfo record word 27).
+    pub selector: Option<String>,
+    /// Selector value of a union arm (ChatInfo arm record word 0).
+    pub union_case: Option<u32>,
     pub comment: Option<String>,
 }
 
@@ -170,7 +175,8 @@ impl Metalib {
             for (at, f) in &records {
                 let fname = names.get(at).cloned().ok_or(MetalibError::Text(f[3]))?;
                 let refer = (f[9] > 1 && f[24] != NONE).then(|| names.get(&f[24]).cloned()).flatten();
-                let nested = (f[2] == ty::STRUCT).then(|| headers.get(&f[30]).map(|(n, _)| n.clone())).flatten();
+                let nested = matches!(f[2], ty::STRUCT | ty::UNION).then(|| headers.get(&f[30]).map(|(n, _)| n.clone())).flatten();
+                let selector = (f[2] == ty::UNION).then(|| names.get(&f[27]).cloned()).flatten();
                 fields.push(FieldMeta {
                     name: fname,
                     type_id: f[2],
@@ -180,6 +186,8 @@ impl Metalib {
                     offset: f[10],
                     refer,
                     nested,
+                    selector,
+                    union_case: (f[0] != NONE).then_some(f[0]),
                     comment: raw.text(f[36]),
                 });
             }

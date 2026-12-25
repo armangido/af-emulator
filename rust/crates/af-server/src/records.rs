@@ -355,6 +355,8 @@ mod tests {
         let req = ClientFrame { seq: 2, frame: AppFrame::zone(af_proto::login::cmd::NTF_ANTIBOTCLIVER, vec![]) };
         let frames = z.handle_client(&mut client, &req).unwrap();
         assert_eq!(frames.last().unwrap().cmd, af_proto::login::cmd::NTF_ZONE_HINTS);
+        let before_training = &frames[..frames.len() - 2];
+        assert!(before_training.iter().any(|f| f.cmd == af_proto::mail::ZN2C_NtfOfflineMsgList::CMD));
         let info = &frames[frames.len() - 2];
         assert_eq!(info.cmd, ZN2C_NtfLocalMatchInfo::CMD);
         assert_eq!(info.body, [1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
