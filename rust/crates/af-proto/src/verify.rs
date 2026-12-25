@@ -1,6 +1,7 @@
 //! Check every message layout and macro against the shipped `proto_c2zn.tdr`.
 
 use crate::chat::{CHAT_MACROS, CHAT_SELECTORS, CHAT_SPECS, CHAT_UNIONS, CHAT_VALUE_MACROS};
+use crate::daily::{DAILY_MACROS, DAILY_SELECTORS, DAILY_SPECS, DAILY_UNIONS, code::DAILY_ENUM_MACROS};
 use crate::ids::MACROS;
 use crate::mail::{MAIL_ENUM_MACROS, MAIL_MACROS, MAIL_SPECS};
 use crate::messages::ALL_SPECS;
@@ -29,10 +30,15 @@ const ZONE_SPECS: &[&[Spec]] = &[
     crate::room_extras::ROOM_EXTRAS_SPECS,
     crate::clan::CLAN_SPECS,
     crate::clan::CLAN2_SPECS,
+    crate::clan_extra::EXTRA_SPECS,
+    crate::clan_groups::GROUPS_SPECS,
     crate::expiry::EXPIRY_SPECS,
     crate::friend::FRIEND_SPECS,
+    crate::teams::TEAMS_SPECS,
+    crate::settings::SETTINGS_SPECS,
     crate::mission::MISSION_SPECS,
     crate::match_results::MATCH_RESULTS_SPECS,
+    crate::matchmodes::MATCHMODES_SPECS,
     crate::records::RECORDS_SPECS,
     MAIL_SPECS,
     crate::achievement::ACHIEVEMENT_SPECS,
@@ -49,12 +55,25 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
     crate::clan::CLAN2_MACROS,
     crate::clan::CLAN_CONFIRM_MACROS,
     crate::clan::CLAN_ENUM_MACROS,
+    crate::clan_extra::EXTRA_MACROS,
+    crate::clan_groups::GROUPS_MACROS,
+    crate::clan_groups::ENUM_MACROS,
+    crate::clan_groups::STORE_MACROS,
+    crate::clan_extra::EXTRA_ENUM_MACROS,
+    crate::clan_extra::UPDATE_MACROS,
     crate::expiry::EXPIRY_MACROS,
     crate::friend::FRIEND_MACROS,
+    crate::teams::TEAMS_MACROS,
+    crate::teams::TEAM_VALUES,
     crate::friend::FRIEND_ENUM_MACROS,
+    crate::settings::SETTINGS_MACROS,
+    crate::settings::SETTINGS_VALUES,
+    crate::settings::enums::SETTINGS_VALUES,
     crate::mission::MISSION_MACROS,
     crate::mission::MISSION_ENUM_MACROS,
     crate::match_results::MATCH_RESULTS_MACROS,
+    crate::matchmodes::MATCHMODES_MACROS,
+    crate::matchmodes::codes::MATCHMODES_VALUES,
     crate::records::RECORDS_MACROS,
     crate::records::TRAINING_MACROS,
     MAIL_MACROS,
@@ -66,12 +85,12 @@ const ZONE_MACROS: &[&[(&str, i32)]] = &[
 /// Zone protocol (`proto_c2zn.tdr`).
 pub fn verify_against(lib: &Metalib) -> Report {
     let mut rep = verify_sets(lib, ZONE_SPECS, ZONE_MACROS);
-    let chat = verify_sets(lib, &[CHAT_SPECS], &[CHAT_MACROS, CHAT_VALUE_MACROS]);
-    rep.structs_checked += chat.structs_checked;
-    rep.fields_checked += chat.fields_checked;
-    rep.macros_checked += chat.macros_checked;
-    rep.problems.extend(chat.problems);
-    for &(owner, field, selector) in CHAT_SELECTORS {
+    let unions = verify_sets(lib, &[CHAT_SPECS, DAILY_SPECS], &[CHAT_MACROS, CHAT_VALUE_MACROS, DAILY_MACROS, DAILY_ENUM_MACROS]);
+    rep.structs_checked += unions.structs_checked;
+    rep.fields_checked += unions.fields_checked;
+    rep.macros_checked += unions.macros_checked;
+    rep.problems.extend(unions.problems);
+    for &(owner, field, selector) in CHAT_SELECTORS.iter().chain(DAILY_SELECTORS) {
         let actual = lib.struct_meta(owner)
             .and_then(|s| s.fields.iter().find(|f| f.name == field))
             .and_then(|f| f.selector.as_deref());
@@ -115,7 +134,7 @@ fn check_struct(lib: &Metalib, spec: &Spec, rep: &mut Report) {
     if meta.fields.len() != spec.fields.len() {
         rep.problems.push(format!("{}: {} fields in metalib, {} in server", spec.name, meta.fields.len(), spec.fields.len()));
     }
-    let union = CHAT_UNIONS.iter().find_map(|(name, tags)| (*name == spec.name).then_some(*tags));
+    let union = CHAT_UNIONS.iter().chain(DAILY_UNIONS).find_map(|(name, tags)| (*name == spec.name).then_some(*tags));
     let mut offset = 0u32;
     for (i, (want, have)) in spec.fields.iter().zip(&meta.fields).enumerate() {
         rep.fields_checked += 1;
@@ -204,6 +223,8 @@ mod tests {
                 // Native sizes of the unmodelled structs, from proto_c2zn.tdr.
                 let capacity = match n {
                     "Activity" => 258,
+                    // Chat unions have their own verifier outside ZONE_SPECS.
+                    "ChatPkg" => <crate::chat::ChatPkg as crate::TdrStruct>::SPEC.native_size,
                     "DetailedMainChnlInfo" => 315,
                     _ => 1,
                 };

@@ -188,8 +188,7 @@ a room with an open fighter seat. Both identify the room's main and sub-channel.
 A direct A103 rechecks channel capacity and clan membership before moving the player.
 On a quick-game miss the client can start room creation. The zone infers
 reply order, generic refusal codes, first-free seat choice, flag matching and
-room ordering. Search has no remote-zone ranking or progression checks. A407
-remains disabled until the speaker debit can be verified.
+room ordering. Search has no remote-zone ranking or progression checks.
 
 ### Starting a match
 
@@ -218,6 +217,24 @@ Inferred, not read from the game: A10B is followed by A105 for the creator (Pyth
 camp 1 is the first half of the fighter seats, and `NtfSetReady.ReadyState` carries the
 `EPlayerState_*` value.
 
+## PH match modes
+
+`matchmodes` handles personal, solo bounty and Happy Match discovery and queues,
+personal standings and dropout snapshots, Happy Point exchanges, and scheduled
+online VS rooms. The client receives F107 after the existing dedicated-server
+ticket path accepts the roster. Ordinary rooms stay in their own directory.
+
+**NOT DERIVED** — The client supplies no pairing algorithm, paid pool price list,
+tournament schedule, initial Happy Points or recharge eligibility. By default the
+zone has no open pools or events. A trusted caller can supply `MatchModes::pools`,
+`happy_time`, `tops`, `publish_vs` and `ZoneService::start_queued_match`. There is
+no automatic allocator. Queue exclusivity, VS permissions and peer delivery are
+inferred from the PH handlers and marked in the code.
+
+The legacy F1xx clan actions and VS winner declaration are decode-only. PH uses
+the separate CT/BT team flows. E008, E00D and E00F lack packet layouts in PH.
+No client packet sets a winner, grants a recharge or supplies a DS address.
+
 ## Match results
 
 The zone handles common-room quit (A117–A119), successful loading (A11C/A11D), and
@@ -244,6 +261,24 @@ with zero GP. The zone infers that A368 should restore completed modes on profil
 publish. A005 uses stored XP and the thresholds in `DefaultRankData.ini` when
 available. The minimum rank is 1. See `af-server/src/records.rs` for client traces.
 
+## Daily ranks, votes and exchanges
+
+The lobby handles 29 PH commands in `af-server/src/daily.rs`. Rankings use saved
+records. Daily boards read the latest daily snapshot. Sorting, ties and the
+absence of a reset clock are documented in `daily/ranks.rs`. New-mode votes
+persist once per player and mode. Feedback stays in local SQLite.
+
+The `[daily]` section in `server.example.toml` leaves purchases, parts and
+reward-card exchanges, renames and PvP win/loss resets off by default. The
+enabled paths use PH catalog prices and commit inventory, wallet and account
+changes together. Card balances require trusted data. Bullet purchases are
+for testing while prize selection remains unknown.
+
+PH marks the daily boards ineligible for awards. The zone returns empty or
+failure replies for unavailable events, draws and unverified payouts. It
+rejects attempts to enable those payouts. The client defines A200 and A201
+IDs without message bodies. A008 continues to handle prop operations.
+
 ## Clans
 
 Clans are "Team" in the PH client (`TGOnlineTeamRoom`, `GfxMovie_TeamRoom`). The 67 clan
@@ -256,7 +291,7 @@ Handled (`crates/af-server/src/clans.rs`): create, name check, search, rank list
 join page shows), recruit list and recruit settings, details, members, another clan's summary,
 join (public joins at once, "check" clans queue a request), approve list and approval, invite and
 accept, fire, promote and demote, quit, captain transfer, bulletin, introduction, dismiss, player
-clan names, and empty team groups, sub-teams, badges, messages and news. Members who are online get
+clan names and empty news. Members who are online get
 `ZN2C_NtfRefreshPlayer`, invites and approvals as they happen. A player's clan goes out in
 `NtfPlayerInfo.ClanID` at login. Clans live in the `rs_clan*` tables beside the Python server's own.
 
@@ -264,8 +299,65 @@ Inferred: member status values (0 offline, 1 online, the client's `FriendStateTy
 dismissal, new clans hold 50 players and recruit with approval, and which side of
 `NtfRefreshPlayer` is the target.
 
-Not yet: badges for sale, clan matches and team groups, clan warehouse, merging, renaming, safe
-code and mail changes, prayer and contribution.
+### Clan management
+
+`clans/extra.rs` handles board posts and deletions, captain notices, recruit candidates,
+mutes, renaming, safe codes and certified mail, permanent badge purchases and selection,
+and the personal contribution query. Existing clan reads include board contents, mutes and
+packed badges. Clan codes use salted verifiers. Opening an older database converts existing
+nonempty plaintext codes. Back up the database before upgrading.
+
+PH package defaults and scripts price renames at 10 TP per current member, notices at
+50 GP per other member and the 40 permanent badge offers at 1 GP each. The wallet,
+Consumer List entry and clan change commit together. The board policy, refresh payloads,
+delivery order, recruit filtering, role bit interpretation and UTC quota reset are inferred.
+Notices reach online members only. Mutes are exposed to the client and block board posts.
+The clan chat relay does not yet enforce mutes.
+
+B011/B012 have IDs without layouts. Expansion and prayer return errors because their
+prices are unknown. Permanent badges cannot be renewed. Personal history has five empty
+slots until contributions are recorded.
+
+### Match groups, sub-teams and warehouse
+
+`clans/groups.rs` handles match group invitations, roster management, sub-teams,
+type-zero QTalk binding and captain handover with receiver confirmation. Temporary
+groups and pending offers are connection-local. Permanent rosters, sub-team assignments
+and room settings survive restart. The match service can read `Store::clan_group`,
+`clan_group_of` and `clan_group_list`. Rank and match statistics remain empty.
+
+The PH defaults specify five to eight players for group creation. Mandatory consent
+from the exact temporary roster, allocation of local IDs, notification delivery and
+some permission checks are inferred. No group creation fee was established. Combine
+requests fail without a quote because the client supplies only a display multiplier.
+
+The warehouse transfers individual droppable items and saves inventory and stock
+together. Role thresholds use PH script posts. Room numbering, default leader access
+and inventory notification order are inferred. The existing level-one clan opens
+the mall and one storage room. Moves require two unlocked storage rooms. Contribution
+pricing and rewards are unknown and remain zero. Dismissal with unexpired stock is
+blocked to avoid item loss. No shop, bundle or stack transfers are implemented.
+
+## Parties and room allocation
+
+The zone handles 57 PH client commands in `crates/af-server/src/teams` and
+`teams.rs`. Personal (10xx), bounty (120x–124x), clan (128x–12Ax) and Mode Guide
+(13xx) parties support invitations, membership, readiness, matching, game status
+and dismissal. Party state lasts for the connection. The membership limits and
+notification recipients are inferred from the PH screens and native callbacks.
+
+A3A0 and Mode Guide can launch a single explicit map with the configured
+dedicated server. The zone reserves a private room and uses the existing ticket
+path for each player's A3A5. The roster size and room seat rules are local
+defaults. A3A3 cancels a pending solo request. A3A7 is decoded without selecting
+a region. A3A8 releases the player's Mode Guide reservation.
+
+Competitive requests omit the world map. Those and multi-map searches remain
+cancellable until an authoritative selector supplies an assignment through
+`assign_team_match` or `assign_room_map`. No selector is connected. Competitive
+F107 delivery is tested with explicit assignments. Composite mode resolution,
+opponent selection, competitive eligibility, bounty billing and rewards remain
+open. The server does not guess a rotation or charge the player.
 
 ## Friends
 
@@ -286,7 +378,23 @@ Inferred: the login order A323 then A340, `FriendStatus.Status` values (0 offlin
 2 in a match), the add-friend search answering `ZONE_ERR_SUCC`, and the inviter going in
 `InviteeUin` of A14C.
 
-Not yet: gift requests to friends, closeness and ratings, QQ friends, friend cards.
+## Player settings and friend extras
+
+The zone saves preferences and system bindings (A135, A141) and returns A134
+at profile publication. Comparing both login CRCs and replaying the A366 expiry
+list are inferred. FF04 and match flags (A1FD) are saved separately. Skill
+selection (A13B) has no confirmed PH consumer and is only decoded.
+F203 controls personal record visibility. Team privacy is stored
+pending a verified team record path.
+
+The settings module also handles room owner kicks, idle players, name lookups,
+friend impressions and remarks, card lookups, gift requests and refusals. QQ
+lists use local contacts. The idle filter, impression indexing, presence times,
+mail replay and gift history visibility are inferred from PH client code.
+Card rewards, external invitations, zone transfers and live streams are unavailable.
+The zone validates file and analytics messages without acting on them. GM
+notifications grant no powers and the player listing returns an empty last page.
+Administration stays in the web panel.
 
 ## Chat
 
@@ -300,8 +408,10 @@ Channel broadcasts use the zone's single channel. Room and clan broadcasts use c
 membership. A whisper blocked by `rs_enemy` gets the same reply as an offline target,
 an inferred fallback because the scripts show only client-side blacklist filtering.
 
-GM commands, banned-word filtering, voice, paid/system broadcasts, clan speech bans
-and game-specific chat channels remain outside this implementation.
+Normal speaker chat (A407) requires a matching inventory item. Consuming one
+unit and sending A401 to other online zone players are inferred from the client's
+stack checks and chat callbacks. Other speaker types, GM chat, banned-word
+filtering, voice, clan speech bans and game-specific chat channels remain unavailable.
 
 ## Web site
 
@@ -363,5 +473,7 @@ The catalog supplies the price, contents and duration. Restarting the zone prese
 unclaimed gifts and unread notes. Each claim grants the items once.
 
 The exact native offline gift-blob format remains unverified. Unread present notes
-use A31E after the login mailbox and gift list. Gift demands, history trimming,
-system gifts and clan warehouse donations remain outside this implementation.
+use A31E after the login mailbox and gift list. A319–A31C handle requests and
+refusals without charging a wallet. The paid completion link is unverified.
+A50D hides eligible history for the requesting viewer and preserves unclaimed
+gifts. System gifts remain outside this implementation.

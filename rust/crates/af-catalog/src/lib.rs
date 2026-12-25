@@ -11,6 +11,7 @@
 //! `"`, `,`, `(` or `)`.
 
 pub mod achievement;
+pub mod daily;
 pub mod mission;
 pub mod ue3;
 
@@ -187,6 +188,8 @@ impl Commodity {
 
 #[derive(Debug, Default, Clone)]
 pub struct Catalog {
+    pub card_offers: daily::CardOffers,
+    pub lottery: daily::Lottery,
     pub achievements: achievement::Achievements,
     pub missions: mission::Missions,
     pub items: BTreeMap<i32, Item>,
@@ -212,6 +215,15 @@ impl Catalog {
         let ranks = decrypt(&read("DefaultRankData.ini")?, "DefaultRankData.ini")?;
         catalog.load_ranks(&ranks)?;
         catalog.missions = mission::Missions::parse(&read("../Data/S_ResourceMission.bin")?, &ranks)?;
+        let ui = "DefaultUI.ini";
+        if dir.join(ui).is_file() {
+            catalog.card_offers = daily::CardOffers::parse(&decrypt(&read(ui)?, ui)?);
+        }
+        let lottery = "DefaultLotteryLibrary.ini";
+        let common = "DefaultCommonDataLibrary.ini";
+        if dir.join(lottery).is_file() && dir.join(common).is_file() {
+            catalog.lottery = daily::Lottery::parse(&decrypt(&read(lottery)?, lottery)?, &decrypt(&read(common)?, common)?);
+        }
         Ok(catalog)
     }
 

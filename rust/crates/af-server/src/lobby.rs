@@ -40,11 +40,13 @@ pub struct Client {
     /// A001 was sent and the profile publish waits for FF05.
     pub awaiting_ff05: bool,
     pub first_nickname: FirstNickname,
+    pub(crate) setting_crcs: Option<(u32, u32)>,
+    pub(crate) last_clan_notice: Option<(u64, u32, String)>,
 }
 
 impl Client {
     pub fn new(uin: u32) -> Self {
-        Self { uin, session: None, awaiting_ff05: false, first_nickname: FirstNickname::No }
+        Self { uin, session: None, awaiting_ff05: false, first_nickname: FirstNickname::No, setting_crcs: None, last_clan_notice: None }
     }
 }
 
@@ -143,13 +145,17 @@ impl ZoneService {
     /// A005 for this player. Only the preliminary nickname creation reply omits the role.
     pub fn player_info_frame(&self, s: &ZoneSession, with_role: bool) -> Result<AppFrame> {
         let w = s.state.wallet;
+        // GfxMovie_PVEEncouragement.OnConvertThings checks these four balances.
+        let [sv_reward_card, if_reward_card, ld_reward_card, atd_reward_card] = self.store.reward_cards(s.state.uin)?;
         let info = login::PlayerInfo {
+            sv_reward_card, if_reward_card, ld_reward_card, atd_reward_card,
             uin: u64::from(s.state.uin),
             nickname: s.state.nickname.clone().unwrap_or_default(),
             tgame_point: w.ap.min(i32::MAX as u32) as i32,
             gold_point: w.gp.min(i32::MAX as u32) as i32,
             month_point: w.mp.min(i32::MAX as u32) as i32,
             experience: s.state.experience,
+            happy_point: self.store.happy_points(s.state.uin)?,
             cur_role_gid: if with_role && s.state.current_role_gid != 0 { s.ids.to_wire(s.state.current_role_gid) } else { 0 },
             // Inferred A005 Level mapping from TGPlayerScoreData.RankLevel.
             level: self.catalog.rank_level(s.state.experience),
@@ -158,6 +164,8 @@ impl ZoneService {
             // and GfxMovie_AchievementSystem.UpdateCurrentLiBagData (A005 mapping inferred).
             card_id: self.store.player_card(s.state.uin)?.unwrap_or(crate::achievements::DEFAULT_CARD),
             ach_score: self.achievement_score(s.state.uin)?,
+            // INFERRED: A005 VoteStaus restores GfxMovie_NewModeNotice.OnVote's bit mask.
+            vote_status: self.store.mode_vote_mask(s.state.uin)?,
             ach_award_flags: self.store.achievement_award_flags(s.state.uin)?,
             clan_id: self.store.clan_of(s.state.uin)?.map_or(0, |(id, _)| id),
             ..Default::default()
@@ -181,6 +189,8 @@ impl ZoneService {
         out.extend(rest.by_ref().take(n_props));
         out.push(self.player_info_frame(s, true)?);
         out.extend(rest);
+        self.store.sns_presence(c.uin, true, self.now().try_into().unwrap_or_default())?;
+        out.extend(self.settings_login(c)?);
         out.extend(self.sns_frames(s.state.uin)?);
         out.extend(self.mail_frames(s.state.uin)?);
         // GfxMovie_LoginLobby.DelayCheckTaskAcceptable needs the board before auto-accept.
@@ -202,6 +212,7 @@ impl ZoneService {
         if !resumed {
             return Ok(Vec::new());
         }
+        c.setting_crcs = None;
         self.ensure_session(c)?;
         self.after_res_login(c)
     }
@@ -269,6 +280,7 @@ impl ZoneService {
         match req.frame.cmd {
             lcmd::REQ_LOGIN => {
                 let r: login::ReqLogin = decode(body)?;
+                c.setting_crcs = Some((r.preference_crc, r.system_setting_crc));
                 eprintln!("[af-server] A000 uin={} sub_channel={:#x}", c.uin, r.sub_channel_id);
                 self.ensure_session(c)?;
                 self.after_res_login(c)
@@ -376,13 +388,19 @@ impl ZoneService {
             lcmd::REQ_CLMATCHSEASONTIME => Ok(vec![login::ResClMatchSeasonTime::default().frame()?]),
             lcmd::REQ_DAILYNOTICERSC => Ok(vec![login::ResDailyNoticeRsc.frame()?]),
             lcmd::REQ_CURRONLINETIME => Ok(vec![login::ResCurrOnlineTime(0).frame()?]),
+            other if crate::daily::DAILY_HANDLED.contains(&other) => self.handle_daily(c, req),
             other if crate::records::RECORDS_HANDLED.contains(&other) => self.handle_record(c, req),
+            other if crate::matchmodes::MATCHMODES_HANDLED.contains(&other) => self.handle_matchmodes(c, req),
             other if crate::match_results::MATCH_RESULTS_HANDLED.contains(&other) => self.handle_match_results(c, req),
             other if crate::rooms::room_extras::ROOM_EXTRAS_HANDLED.contains(&other) => self.handle_room_extras(c, req),
             other if crate::rooms::ROOM_HANDLED.contains(&other) => self.handle_room(c, req),
+            other if crate::clans::extra::EXTRA_HANDLED.contains(&other) => self.handle_clan_extra(c, req),
+            other if crate::clans::groups::GROUP_HANDLED.contains(&other) => self.handle_clan_group(c, req),
             other if crate::clans::CLAN_HANDLED.contains(&other) => self.handle_clan(c, req),
             other if crate::achievements::ACHIEVEMENT_HANDLED.contains(&other) => self.handle_achievement(c, req),
             other if crate::missions::MISSION_HANDLED.contains(&other) => self.handle_mission(c, req),
+            other if crate::teams::TEAMS_HANDLED.contains(&other) => self.handle_team(c, req),
+            other if crate::settings::SETTINGS_HANDLED.contains(&other) => self.handle_settings(c, req),
             other if crate::friends::FRIEND_HANDLED.contains(&other) => self.handle_friend(c, req),
             other if crate::chat::CHAT_HANDLED.contains(&other) => self.handle_chat(c, req),
             other if crate::mail::MAIL_HANDLED.contains(&other) => self.handle_mail(c, req),
@@ -496,5 +514,36 @@ mod tests {
         tdr.extend_from_slice(b"Sofia\0");
         assert_eq!(parse_nickname(&tdr).as_deref(), Some("Sofia"));
         assert_eq!(parse_nickname(b"Sofia\0").as_deref(), Some("Sofia"));
+    }
+
+    /// Each zone command is owned by one module: the dispatch above takes the first list that matches, so a command in two
+    /// lists would silently skip the second handler.
+    #[test]
+    fn no_command_is_handled_twice() {
+        let lists: &[(&str, &[u16])] = &[
+            ("lobby", super::LOBBY_HANDLED),
+            ("daily", crate::daily::DAILY_HANDLED),
+            ("records", crate::records::RECORDS_HANDLED),
+            ("matchmodes", crate::matchmodes::MATCHMODES_HANDLED),
+            ("match_results", crate::match_results::MATCH_RESULTS_HANDLED),
+            ("room_extras", crate::rooms::room_extras::ROOM_EXTRAS_HANDLED),
+            ("rooms", crate::rooms::ROOM_HANDLED),
+            ("clans", crate::clans::CLAN_HANDLED),
+            ("achievements", crate::achievements::ACHIEVEMENT_HANDLED),
+            ("missions", crate::missions::MISSION_HANDLED),
+            ("teams", crate::teams::TEAMS_HANDLED),
+            ("settings", crate::settings::SETTINGS_HANDLED),
+            ("friends", crate::friends::FRIEND_HANDLED),
+            ("chat", crate::chat::CHAT_HANDLED),
+            ("mail", crate::mail::MAIL_HANDLED),
+        ];
+        let mut owner = std::collections::HashMap::new();
+        for (name, cmds) in lists {
+            for c in *cmds {
+                if let Some(prev) = owner.insert(*c, *name) {
+                    panic!("command {c:#06x} is in both {prev} and {name}");
+                }
+            }
+        }
     }
 }

@@ -7,8 +7,8 @@
 //! blob's exact record base, using A31E for unread present replay, the order of inventory /
 //! gift-state updates before A508, and party/eligibility checks below. The PH client has
 //! a native offline gift-content parser. We use the known A31E representation rather
-//! than writing an unverified inner payload in AB02. Gift demands, gift-history
-//! trimming, system presents, and clan donations have no handler here.
+//! than writing an unverified inner payload in AB02. The settings module
+//! handles gift requests, refusals and history trimming.
 
 use af_game::shop::{BuyRequest, build_commodity_props, quote};
 use af_game::Cost;
@@ -99,6 +99,9 @@ impl ZoneService {
         for row in self.store.mailbox(uin)? {
             match row.operator_id {
                 EOMI_FRIENDMSG => messages.push(offline_friend_msg(row)),
+                af_proto::settings::EOMI_FRIENDDEMAND | af_proto::settings::EOMI_FRIENDDEMAND_FAIL if !row.is_read => {
+                    presents.push(crate::settings::demand_mail(row)?);
+                }
                 EOMI_PRESENT if !row.is_read => {
                     let info = FriendPresentInfo::from_bytes(&row.content)?;
                     presents.push(present_frame(row.id, row.sender, row.sender_nickname, row.sent_at, info)?);
@@ -131,7 +134,7 @@ impl ZoneService {
         Ok(())
     }
 
-    fn push_mail(&mut self, uin: u32, frames: impl IntoIterator<Item = AppFrame>) {
+    pub(crate) fn push_mail(&mut self, uin: u32, frames: impl IntoIterator<Item = AppFrame>) {
         // A connection can be online before its login profile. That profile will
         // replay persisted rows, so queue pushes only after it has been published.
         if self.online.contains(&uin) && self.mail_ready.contains(&uin) {

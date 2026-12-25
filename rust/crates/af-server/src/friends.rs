@@ -146,12 +146,22 @@ impl ZoneService {
     /// The friend list, blacklist and groups (A323) and the names to go with them (A340).
     pub(crate) fn sns_frames(&self, uin: u32) -> Result<Vec<AppFrame>> {
         let friends = self.store.friends(uin)?;
+        let mut annotations = self.store.friend_annotations(uin)?;
         let enemies = self.store.enemies(uin)?;
         let groups = self.store.friend_groups(uin)?;
         let mut out = vec![
             ZN2C_NtfSnsInfoList {
                 friend_count: friends.len() as u32,
-                friend_list: friends.iter().map(|c| sns(c, ID_FRIEND)).collect(),
+                // TGUI_FriendList.FriendMark / GfxMovie_PlayerDetailInfo.OnChooseImpression.
+                // INFERRED: A323 returns only this viewer's saved annotations.
+                friend_list: friends.iter().map(|c| {
+                    let mut info = sns(c, ID_FRIEND);
+                    if let Some(saved) = annotations.remove(&c.uin) {
+                        info.remark = saved.remark;
+                        info.maluation = saved.impressions;
+                    }
+                    info
+                }).collect(),
                 enemy_count: enemies.len() as u32,
                 enemy_list: enemies.iter().map(|c| sns(c, ID_ENEMY)).collect(),
                 group_count: groups.len() as u32,

@@ -59,6 +59,7 @@ impl ZoneService {
             other => return Err(ZoneError::Unhandled(other)),
         }
 
+        self.matchmodes.finish_player(uin);
         if let Some((room, seat_index, waiting)) = self.rooms.leave_match(uin) {
             // TGame.exe 0x1534570 reads SeatIndex and `OnPlayerQuitMatch` refreshes that seat
             // for peers and for the caller. Inferred broadcast scope and ordering.
