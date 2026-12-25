@@ -143,6 +143,21 @@ join and quit are in `crates/af-server/src/rooms.rs`; every layout and ID is rea
 `proto_c2zn.tdr` (`check` covers them). The client waits for the A12F answer before it shows the
 room list, which is why entering a channel used to hang.
 
+### Room actions and search
+
+The host can rename the room (A210–A212), transfer ownership (A603/A604 and A10C)
+and change mode or map (A11E/A330/A11F). A601/A602 switches the caller between
+fighter and observer seats. A10F tells everyone where the player moved. PH uses
+two banks of 16 seats, with fighters first in each bank.
+
+A390/A391 filters up to 15 local results. A392/A393 recommends an enterable room.
+The client then sends A103 or starts room creation on a miss. The zone infers
+reply order, generic refusal codes, first-free seat choice, flag matching and
+room ordering. Search has no remote-zone ranking or progression checks. A407
+remains disabled until the speaker debit can be verified.
+
+### Starting a match
+
 When the owner presses Start, every member gets `ZN2C_NtfStartMatch` with the address in
 `[dedicated_server]`:
 
