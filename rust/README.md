@@ -326,6 +326,10 @@ groups and pending offers are connection-local. Permanent rosters, sub-team assi
 and room settings survive restart. The match service can read `Store::clan_group`,
 `clan_group_of` and `clan_group_list`. Rank and match statistics remain empty.
 
+PH defines B070/B071 for individual clan match details. The zone validates B070's
+eight-byte `DestUin` and sends nothing. The PH team-match dispatcher skips B071,
+and no active sender or record display was identified. The group page uses B06E/B06F.
+
 The PH defaults specify five to eight players for group creation. Mandatory consent
 from the exact temporary roster, allocation of local IDs, notification delivery and
 some permission checks are inferred. No group creation fee was established. Combine

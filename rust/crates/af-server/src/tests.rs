@@ -164,6 +164,19 @@ fn malformed_body_is_an_error_not_a_panic() {
 }
 
 #[test]
+fn ph_ids_without_packet_layouts_remain_unhandled() {
+    // PH proto_c2zn.tdr defines only macros for these, with no C2ZNPkgBody arms.
+    let mut svc = service();
+    let mut c = lobby::Client::new(10001);
+    for cmd in [0xe008, 0xe00d, 0xe00f, 0xa200, 0xb011] {
+        for body in [vec![], vec![0; 8]] {
+            let req = ClientFrame { seq: 1, frame: AppFrame::zone(cmd, body) };
+            assert!(matches!(svc.handle_client(&mut c, &req), Err(ZoneError::Unhandled(id)) if id == cmd));
+        }
+    }
+}
+
+#[test]
 fn online_expiry_sends_delete() {
     let mut svc = service();
     let mut s = svc.open_session(10001).unwrap();
