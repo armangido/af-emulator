@@ -244,6 +244,24 @@ with zero GP. The zone infers that A368 should restore completed modes on profil
 publish. A005 uses stored XP and the thresholds in `DefaultRankData.ini` when
 available. The minimum rank is 1. See `af-server/src/records.rs` for client traces.
 
+## Daily ranks, votes and exchanges
+
+The lobby handles 29 PH commands in `af-server/src/daily.rs`. Rankings use saved
+records. Daily boards read the latest daily snapshot. Sorting, ties and the
+absence of a reset clock are documented in `daily/ranks.rs`. New-mode votes
+persist once per player and mode. Feedback stays in local SQLite.
+
+The `[daily]` section in `server.example.toml` leaves purchases, parts and
+reward-card exchanges, renames and PvP win/loss resets off by default. The
+enabled paths use PH catalog prices and commit inventory, wallet and account
+changes together. Card balances require trusted data. Bullet purchases are
+for testing while prize selection remains unknown.
+
+PH marks the daily boards ineligible for awards. The zone returns empty or
+failure replies for unavailable events, draws and unverified payouts. It
+rejects attempts to enable those payouts. The client defines A200 and A201
+IDs without message bodies. A008 continues to handle prop operations.
+
 ## Clans
 
 Clans are "Team" in the PH client (`TGOnlineTeamRoom`, `GfxMovie_TeamRoom`). The 67 clan

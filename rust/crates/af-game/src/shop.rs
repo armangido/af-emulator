@@ -166,6 +166,7 @@ pub fn build_commodity_props(state: &mut PlayerState, catalog: &Catalog, templat
             durability_max: durability,
             avail_hours: hours,
             validity: hours,
+            stack: 1,
             gain_type: 1,
             obtained_at: now,
             expires_at: if hours > 0 { now + i64::from(hours) * 3600 } else { 0 },

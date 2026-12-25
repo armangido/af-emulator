@@ -123,3 +123,19 @@ admin_access = "local"
 # The admin panel stays off until a password of at least 10 characters is set here or in a file.
 admin_password = ""
 # admin_password_file = 'server/admin.password'
+
+[daily]
+# PH prices and deterministic exchanges only. Fire and random rewards are unavailable.
+lottery_purchases = false
+part_exchanges = false
+reward_card_exchanges = false
+# Consume a matching inventory card for rename or PvP win/loss reset.
+account_cards = false
+# NOT DERIVED. Validation rejects enabling any of these until backed by PH data.
+rank_awards = false
+activity_rewards = false
+lucky_draw = false
+lottery_fire = false
+prop_exchange = false
+fortune_exchange = false
+use_card = false

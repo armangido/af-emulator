@@ -24,6 +24,7 @@ pub struct ServerToml {
     pub server: ServerConfig,
     pub network: NetworkConfig,
     pub features: FeaturesConfig,
+    pub daily: DailyConfig,
     pub dedicated_server: DedicatedServerConfig,
     pub player: PlayerConfig,
     pub inventory: InventoryConfig,
@@ -33,6 +34,24 @@ pub struct ServerToml {
     /// Main channels and their sub-channels, in the order the channel list shows them.
     /// Empty = one main channel with two sub-channels (see [`ServerToml::main_channels`]).
     pub channels: Vec<MainChannelConfig>,
+}
+
+/// Only deterministic, catalog-backed transactions can be enabled.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct DailyConfig {
+    pub lottery_purchases: bool,
+    pub part_exchanges: bool,
+    pub reward_card_exchanges: bool,
+    pub account_cards: bool,
+    // NOT DERIVED: these payouts have no complete PH server rules.
+    pub rank_awards: bool,
+    pub activity_rewards: bool,
+    pub lucky_draw: bool,
+    pub lottery_fire: bool,
+    pub prop_exchange: bool,
+    pub fortune_exchange: bool,
+    pub use_card: bool,
 }
 
 /// `MainChnlType` values from `proto_c2zn.tdr` (`MainChnl_*`), the same numbers as the
@@ -502,6 +521,20 @@ impl ServerToml {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        // Fail closed instead of accepting an unsupported reward switch.
+        for (key, enabled) in [
+            ("daily.rank_awards", self.daily.rank_awards),
+            ("daily.activity_rewards", self.daily.activity_rewards),
+            ("daily.lucky_draw", self.daily.lucky_draw),
+            ("daily.lottery_fire", self.daily.lottery_fire),
+            ("daily.prop_exchange", self.daily.prop_exchange),
+            ("daily.fortune_exchange", self.daily.fortune_exchange),
+            ("daily.use_card", self.daily.use_card),
+        ] {
+            if enabled {
+                return Err(ConfigError::Invalid { key, reason: "NOT DERIVED: incomplete PH reward or eligibility data".into() });
+            }
+        }
         // ZoneChannelListInfo.Zones holds 5 entries (one per main channel), ZoneChannelInfo.Channels 16,
         // and names are string[32] (31 bytes and the terminator).
         if self.channels.len() > 5 {
@@ -594,6 +627,15 @@ mod tests {
         assert_eq!(c.network.zone_port, 65006);
         assert_eq!(c.inventory.prop_operation_notify, PropNotifyCmd::None);
         assert_eq!(c.game.verify_protocol, VerifyMode::Strict);
+    }
+
+    #[test]
+    fn daily_payouts_require_evidence() {
+        let cfg = ServerToml::parse("").unwrap().daily;
+        assert!(!cfg.account_cards && !cfg.part_exchanges && !cfg.lottery_purchases && !cfg.reward_card_exchanges);
+        for key in ["rank_awards", "activity_rewards", "lucky_draw", "lottery_fire", "prop_exchange", "fortune_exchange", "use_card"] {
+            assert!(ServerToml::parse(&format!("[daily]\n{key} = true")).unwrap_err().to_string().contains("NOT DERIVED"));
+        }
     }
 
     #[test]
