@@ -36,7 +36,7 @@ pub fn new_player(uin: u32, template_uin: u32, wallet: Wallet, avail_hours: i32,
         (8, SOFIA_HAND_ITEM, role, location::NULL, false),
         (9, SOFIA_UPPER_ITEM, role, location::NULL, false),
         (10, SOFIA_HAIR_ITEM, role, 0, false),
-        (11, STRENGTH_SKILL_ITEM, 0, location::BAG, false),
+        (11, STRENGTH_SKILL_ITEM, 0, location::NULL, false),
     ];
     let props = rows
         .into_iter()

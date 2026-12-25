@@ -145,14 +145,16 @@ pub fn build_commodity_props(state: &mut PlayerState, catalog: &Catalog, templat
             }
         };
         let item = catalog.item(item_id);
-        let default_loc = item.map_or(-1, |i| i.location);
-        let (owner_gid, loc) = if catalog.is_role(item_id) {
+        // OnEquipItem / IsEquipCommodity later reuse LocationInOwner. Only
+        // appearance children attach to the role, even in a mixed bundle.
+        let loc = item.map_or(location::NULL, af_catalog::Item::slot);
+        let owner_gid = if catalog.is_role(item_id) {
             role_root = gid;
-            (0, location::BAG)
-        } else if role_root != 0 {
-            (role_root, if default_loc < 0 { location::NULL } else { default_loc as i8 })
+            0
+        } else if catalog.is_component(item_id) || catalog.accessory_slot(item_id).is_some() {
+            role_root
         } else {
-            (0, location::BAG)
+            0
         };
         let durability = if owner_gid != 0 || catalog.is_role(item_id) { 0 } else { item.map_or(0, |i| i.durable_max.max(0)) };
         out.push(Prop {

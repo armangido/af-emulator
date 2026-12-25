@@ -14,7 +14,7 @@ pub mod shop;
 pub mod starter;
 
 use af_proto::PropInfo;
-use af_proto::ids::{live, location};
+use af_proto::ids::live;
 
 /// One owned prop, mirroring a `player_inventory` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +42,8 @@ impl Prop {
         self.expires_at > 0 && self.expires_at <= now
     }
     pub fn in_storage(&self) -> bool {
-        self.owner_gid == 0 && self.location == location::BAG
+        // TGUI_ItemList.UpdateItemDataInfo tests IsNullUniquePropId(OwnerPropId).
+        self.owner_gid == 0
     }
 }
 

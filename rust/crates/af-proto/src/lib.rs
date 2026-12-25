@@ -9,6 +9,7 @@ pub mod achievement;
 pub mod channel;
 pub mod chat;
 pub mod clan;
+pub mod expiry;
 pub mod friend;
 pub mod geo;
 pub mod ids;

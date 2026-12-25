@@ -4,6 +4,11 @@
 //! to send back, in order. It is transport-agnostic: the TGame TCP framing/crypto port feeds it
 //! decrypted frames and encrypts what it returns.
 
+//!
+//! PH inventory replies. TGame's response and notification paths both
+//! apply operations, so A009 alone is the inferred default. Failure echoes,
+//! expiry sweep timing, fallback updates and drop settlement order are inferred.
+
 pub mod achievements;
 pub mod boot;
 pub mod chat;
@@ -25,7 +30,7 @@ use af_game::inventory::{Inventory, canonical_op, wire_op};
 use af_game::renew::{AddPeriodRequest, add_period, renew};
 use af_game::shop::{BuyRequest, ShopRules, buy};
 use af_game::{Cost, GidSpace, MoneyFlowRow, PlayerState, Prop, Wallet, to_prop_info};
-use af_proto::ids::{cmd, err, live, update_op, update_reason};
+use af_proto::ids::{cmd, err, live, moneyflow, prop_op, update_op, update_reason};
 use af_proto::*;
 use af_store::Store;
 use af_tdr::frame::{AppFrame, ClientFrame};
@@ -116,10 +121,12 @@ impl ZoneService {
                 s
             }
         };
+        let before = state.clone();
         let mut inv = Inventory::new(&mut state, &self.catalog);
-        let expired = inv.expire(now);
-        let bag_fix = inv.set_current_bag(None);
-        if !expired.is_empty() || bag_fix > 0 {
+        if inv.expire(now).is_empty() {
+            inv.normalize();
+        }
+        if state != before {
             self.store.save_player(&state, &[], "login-normalize")?;
         }
         Ok(ZoneSession { ids: GidSpace { template_uin: template, session_uin: uin }, state, mission_day: now.div_euclid(86_400) })
@@ -226,6 +233,12 @@ impl ZoneService {
     pub fn handle(&mut self, s: &mut ZoneSession, req: &ClientFrame) -> Result<Vec<AppFrame>> {
         let body = &req.frame.body;
         match req.frame.cmd {
+            // TGOnlineClient.OnlineNotify_PropExpire (A33C) is a hint.
+            // Sweep by the server clock only, never delete on a client assertion.
+            expiry::C2ZN_NtfPropExpire::CMD => {
+                let _: expiry::C2ZN_NtfPropExpire = decode(body)?;
+                self.tick_expiry(s)
+            }
             cmd::REQ_PROPOPERATION => self.on_prop_operation(s, decode(body)?),
             cmd::REQ_PROPRENEW => self.on_renew(s, decode(body)?),
             cmd::REQ_PROPADDAVAILDPERIOD => self.on_add_period(s, decode(body)?),
@@ -241,22 +254,30 @@ impl ZoneService {
     }
 
     fn on_prop_operation(&mut self, s: &mut ZoneSession, req: ReqPropOperation) -> Result<Vec<AppFrame>> {
-        let before = s.state.clone();
+        if req.0.operation == prop_op::DROP {
+            return self.drop_item(s, req.0, true);
+        }
+        // A008/A009 use session GIDs. A template GID from another session
+        // must not alias this player's inventory after canonicalisation.
         let op = canonical_op(req.0, s.ids);
-        let out = Inventory::new(&mut s.state, &self.catalog).apply(op);
+        if wire_op(op, s.ids) != req.0 {
+            return Ok(vec![ResPropOperation { result: err::ZONE_FAIL_BADPROPGID, op: req.0 }.frame()?]);
+        }
+        let before = s.state.clone();
+        let out = Inventory::new(&mut s.state, &self.catalog).apply(op, self.now());
         let mut result = out.result;
-        if out.changed && !self.commit(s, before.clone(), &[], "A008-prop-operation")? {
+        if out.changed && !self.commit(s, before, &[], "A008-prop-operation")? {
             result = err::ZONE_FAIL;
         }
-        let effective = if result == err::ZONE_SUCC { out.effective } else { req.0 };
-        let wire = if result == err::ZONE_SUCC { wire_op(effective, s.ids) } else { req.0 };
+        let wire = if result == err::ZONE_SUCC { wire_op(out.effective, s.ids) } else { req.0 };
         eprintln!("[af-server] A008 uin={} {:?} => {} ({:#06x})", s.state.uin, req.0, out.action, result);
+        // A009 response calls EquipWithProp/SetCurrentRoleProp/TakeOffProp
+        // (0x23d5d87, 0x23c8df4, 0x23ee8f0). A00B 0x14f5c06 repeats them
+        // and fires success delegates again. Never put this body on A00A.
         let mut frames = vec![ResPropOperation { result, op: wire }.frame()?];
         if result == err::ZONE_SUCC && out.changed {
-            match self.cfg.inventory.prop_operation_notify {
-                PropNotifyCmd::Metalib => frames.push(NtfPropOperation(wire).frame()?),
-                PropNotifyCmd::LegacyA00a => frames.push(AppFrame::zone(cmd::NTF_UPDATEPLAYERPROPERTY, NtfPropOperation(wire).to_bytes()?)),
-                PropNotifyCmd::None => {}
+            if self.cfg.inventory.prop_operation_notify == PropNotifyCmd::Metalib {
+                frames.push(NtfPropOperation(wire).frame()?);
             }
             frames.extend(self.storage_achievement(&s.state)?);
         }
@@ -400,33 +421,64 @@ impl ZoneService {
     }
 
     fn on_drop(&mut self, s: &mut ZoneSession, req: ReqDropProp) -> Result<Vec<AppFrame>> {
-        let gid = s.ids.to_canonical(req.prop_gid);
-        let item_id = s.state.prop(gid).map_or(0, |p| p.item_id);
+        self.drop_item(s, PropOperation { operation: prop_op::DROP, subject_gid: req.prop_gid, target_gid: 0, location: -1 }, false)
+    }
+
+    // GfxMovie_AvatarRoom.DoDropItem / OnDropPropComplete use A363/A364
+    // (DropProp response 0x14c7749). EPropOperation_Drop shares settlement
+    // by inference. A00A DEL and the GP credit follow the successful answer.
+    fn drop_item(&mut self, s: &mut ZoneSession, wire: PropOperation, via_operation: bool) -> Result<Vec<AppFrame>> {
+        let op = canonical_op(wire, s.ids);
+        let now = self.now();
         let before = s.state.clone();
-        let op = PropOperation { operation: af_proto::ids::prop_op::DROP, subject_gid: gid, target_gid: 0, location: -1 };
-        let out = Inventory::new(&mut s.state, &self.catalog).apply(op);
-        let mut result = if out.changed { err::ZONE_SUCC } else { err::ZONE_FAIL };
-        if out.changed && !self.commit(s, before.clone(), &[], "A363-drop")? {
-            result = err::ZONE_FAIL;
+        let prop = before.prop(op.subject_gid).filter(|_| wire_op(op, s.ids) == wire);
+        let item_id = prop.map_or(0, |p| p.item_id);
+        let reply = |result, add_gp| -> Result<AppFrame> {
+            Ok(if via_operation {
+                ResPropOperation { result, op: wire }.frame()?
+            } else {
+                ResDropProp { result, prop_gid: wire.subject_gid, item_id, add_gp }.frame()?
+            })
+        };
+        let Some(prop) = prop else {
+            return Ok(vec![reply(err::ZONE_FAIL_BADPROPGID, 0)?]);
+        };
+        let Some(item) = self.catalog.item(item_id) else {
+            return Ok(vec![reply(err::ZONE_FAIL_PROPTYPEMISMATCH, 0)?]);
+        };
+        let credit = Cost { gp: af_game::inventory::drop_gp(prop, item), ..Default::default() };
+        let Some(wallet) = s.state.wallet.credited(credit) else {
+            return Ok(vec![reply(err::ZONE_FAIL, 0)?]);
+        };
+        let result = Inventory::new(&mut s.state, &self.catalog).apply(op, now).result;
+        if result != err::ZONE_SUCC {
+            return Ok(vec![reply(result, 0)?]);
         }
-        eprintln!("[af-server] A363 uin={} gid={:#018x} => {} ({:#06x})", s.state.uin, req.prop_gid, out.action, result);
-        let mut frames = vec![ResDropProp { result, prop_gid: req.prop_gid, item_id, add_gp: 0 }.frame()?];
-        if result == err::ZONE_SUCC
-            && let Some(p) = before.prop(gid)
-        {
-            frames.extend(self.update_frames(s, update_reason::DROPPROP, update_op::DEL, std::slice::from_ref(p), Cost::default())?);
+        s.state.wallet = wallet;
+        let rows = af_game::credit_rows(credit, wallet, moneyflow::DROPPROP, now);
+        let removed = prop.clone();
+        if !self.commit(s, before, &rows, "drop-prop")? {
+            return Ok(vec![reply(err::ZONE_FAIL, 0)?]);
         }
+        let mut frames = vec![reply(result, credit.gp as i32)?];
+        frames.extend(self.update_frames(s, update_reason::DROPPROP, update_op::DEL, &[removed], credit)?);
+        frames.extend(self.moneyflow_frames(s, &rows)?);
         Ok(frames)
     }
 
-    /// Expire props for an online player; returns the A00A DEL notifications to send.
+    /// Publish online expirations, surviving mount changes and any replacement role.
     pub fn tick_expiry(&mut self, s: &mut ZoneSession) -> Result<Vec<AppFrame>> {
         let before = s.state.clone();
         let removed = Inventory::new(&mut s.state, &self.catalog).expire(self.now());
-        if removed.is_empty() || !self.commit(s, before, &[], "item-expiration")? {
-            return Ok(Vec::new());
-        }
-        self.update_frames(s, update_reason::EXPIRE_ONLINE, update_op::DEL, &removed, Cost::default())
+        if removed.is_empty() { return Ok(Vec::new()); }
+        let role_changed = s.state.current_role_gid != before.current_role_gid;
+        let changed: Vec<_> = s.state.props.iter().filter(|p| before.prop(p.gid) != Some(*p)).cloned().collect();
+        if !self.commit(s, before, &[], "item-expiration")? { return Ok(Vec::new()); }
+        // GfxMovie_AvatarRoom.OnUpdatePlayerProps, EPropsOperationType_MOD_EQUIP.
+        let mut frames = self.update_frames(s, update_reason::EXPIRE_ONLINE, update_op::DEL, &removed, Cost::default())?;
+        frames.extend(self.update_frames(s, update_reason::EXPIRE_ONLINE, update_op::MOD_EQUIP, &changed, Cost::default())?);
+        if role_changed { frames.push(self.player_info_frame(s, true)?); }
+        Ok(frames)
     }
 }
 
